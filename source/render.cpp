@@ -106,14 +106,14 @@ void drawQuad(int poly)
 }
 
 void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]){
-    glPushMatrix();
+    const uint8_t block = Chunk[x][y][z];
+    if (block == 0) return;
 
+    glPushMatrix();
     glTranslatef32(inttof32(x), inttof32(y), inttof32(z));
-    
     glBegin(GL_QUAD);
-    if(Chunk[x][y][z] != 0){
-        for (int i = 0; i < 6; i++){         
-            switch(Chunk[x][y][z]){
+    for (int i = 0; i < 6; i++){
+            switch(block){
                 case 0: // Air
                     break;
                 case 1: // Stone
@@ -178,7 +178,6 @@ void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CH
             if (i == 5 && (y == CHUNK_HEIGHT - 1 || Chunk[x][y + 1][z] == 0)) drawQuad(i); 
             
         }
-    }
     glEnd();
 
     glPopMatrix(1);

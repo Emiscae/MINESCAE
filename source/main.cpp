@@ -6,6 +6,7 @@
 #include "texture_bin.h"
 #include "render.h"
 #include "chunk.h"
+#include "multiplayer.h"
 
 #define CHUNK_SIZE 16
 #define CHUNK_HEIGHT 128
@@ -22,13 +23,11 @@ float moveSpeed = 0.072f;
 ///////
 
 uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE] = {0};
+int changedBlockX = -1;
+int changedBlockY = -1;
+int changedBlockZ = -1;
+uint8_t changedBlockType = 0;
 
-// Função auxiliar para verificar se há bloco sólido
-bool isSolid(int x, int y, int z) {
-    if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_HEIGHT || z < 0 || z >= CHUNK_SIZE)
-        return true; // fora do mundo = sólido
-    return Chunk[x][y][z] != 0;
-}
 bool collides(float newX, float newY, float newZ) {
     int minX = (int)floor(newX - 0.3f);
     int maxX = (int)floor(newX + 0.3f);
@@ -47,45 +46,6 @@ bool collides(float newX, float newY, float newZ) {
         }
     }
     return false;
-}
-bool onGround(float x, float y, float z) {
-    int xi = (int)floor(x);
-    int zi = (int)floor(z);
-    int yi = (int)floor(y - 0.1f); // bloco logo abaixo dos pés
-
-    if (xi < 0 || xi >= CHUNK_SIZE || yi < 0 || yi >= CHUNK_HEIGHT || zi < 0 || zi >= CHUNK_SIZE)
-        return true; // fora do mundo = sólido
-
-    return Chunk[xi][yi][zi] != 0;
-}
-
-bool hasFloor(float x, float y, float z) {
-    float halfWidth = 0.3f; // metade da largura do jogador (~0.6 blocos)
-    int minX = (int)floor(x - halfWidth);
-    int maxX = (int)floor(x + halfWidth);
-    int minZ = (int)floor(z - halfWidth);
-    int maxZ = (int)floor(z + halfWidth);
-    int yi   = (int)floor(y - 0.1f); // bloco logo abaixo dos pés
-
-    for (int xi = minX; xi <= maxX; xi++) {
-        for (int zi = minZ; zi <= maxZ; zi++) {
-            if (xi < 0 || xi >= CHUNK_SIZE || yi < 0 || yi >= CHUNK_HEIGHT || zi < 0 || zi >= CHUNK_SIZE)
-                return true; // fora do mundo = sólido
-            if (Chunk[xi][yi][zi] != 0) return true; // encontrou chão
-        }
-    }
-    return false;
-}
-// Verifica se há bloco sólido logo acima da cabeça
-bool hasCeiling(float x, float y, float z) {
-    int xi = (int)floor(x);
-    int zi = (int)floor(z);
-    int yi = (int)floor(y + 1.8f); // topo da cabeça
-
-    if (xi < 0 || xi >= CHUNK_SIZE || yi < 0 || yi >= CHUNK_HEIGHT || zi < 0 || zi >= CHUNK_SIZE)
-        return true;
-
-    return Chunk[xi][yi][zi] != 0;
 }
 
 // Calcula o vetor unitário para onde o jogador está olhando
@@ -130,11 +90,107 @@ bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
             // Se encontrar qualquer bloco diferente de 0 (Ar)
             if (Chunk[blockX][blockY][blockZ] != 0) {
                 Chunk[blockX][blockY][blockZ] = 0; // Quebra o bloco!
+                changedBlockX = blockX;
+                changedBlockY = blockY;
+                changedBlockZ = blockZ;
+                changedBlockType = 0;
                 return true; // Sucesso
             }
         }
     }
     return false; // Nenhum bloco no alcance
+}
+
+const uint8_t buildableBlocks[] = {1, 2, 3, 7, 12, 17, 18}; // Stone, Grass, Dirt, TNT, Sand, Log, Leaves
+const char* blockNames[] = {"Stone", "Grass", "Dirt", "TNT", "Sand", "Log", "Leaves"};
+int currentBlockIndex = 0;
+
+bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY, uint8_t blockType) {
+    float dirX, dirY, dirZ;
+    getLookDirection(camRotX, camRotY, &dirX, &dirY, &dirZ);
+
+    float rayX = playerX;
+    float rayY = playerY + EYE_HEIGHT;
+    float rayZ = playerZ;
+
+    float maxDistance = 5.0f;
+    float step = 0.05f;
+
+    int lastBlockX = -1;
+    int lastBlockY = -1;
+    int lastBlockZ = -1;
+
+    for (float dist = 0; dist < maxDistance; dist += step) {
+        rayX += dirX * step;
+        rayY += dirY * step;
+        rayZ += dirZ * step;
+
+        int blockX = (int)floor(rayX);
+        int blockY = (int)floor(rayY);
+        int blockZ = (int)floor(rayZ);
+
+        if (blockX >= 0 && blockX < CHUNK_SIZE &&
+            blockY >= 0 && blockY < CHUNK_HEIGHT &&
+            blockZ >= 0 && blockZ < CHUNK_SIZE) {
+
+            if (Chunk[blockX][blockY][blockZ] != 0) {
+                if (lastBlockX >= 0 && lastBlockX < CHUNK_SIZE &&
+                    lastBlockY >= 0 && lastBlockY < CHUNK_HEIGHT &&
+                    lastBlockZ >= 0 && lastBlockZ < CHUNK_SIZE) {
+
+                    float pMinX = playerX - 0.3f;
+                    float pMaxX = playerX + 0.3f;
+                    float pMinZ = playerZ - 0.3f;
+                    float pMaxZ = playerZ + 0.3f;
+                    float pMinY = playerY;
+                    float pMaxY = playerY + 1.8f;
+
+                    float bMinX = (float)lastBlockX;
+                    float bMaxX = (float)(lastBlockX + 1);
+                    float bMinZ = (float)lastBlockZ;
+                    float bMaxZ = (float)(lastBlockZ + 1);
+                    float bMinY = (float)lastBlockY;
+                    float bMaxY = (float)(lastBlockY + 1);
+
+                    bool intersects = (pMinX < bMaxX && pMaxX > bMinX) &&
+                                      (pMinY < bMaxY && pMaxY > bMinY) &&
+                                      (pMinZ < bMaxZ && pMaxZ > bMinZ);
+
+                    if (!intersects) {
+                        Chunk[lastBlockX][lastBlockY][lastBlockZ] = blockType;
+                        changedBlockX = lastBlockX;
+                        changedBlockY = lastBlockY;
+                        changedBlockZ = lastBlockZ;
+                        changedBlockType = blockType;
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        lastBlockX = (int)floor(rayX);
+        lastBlockY = (int)floor(rayY);
+        lastBlockZ = (int)floor(rayZ);
+    }
+    return false;
+}
+
+bool hasFloor(float x, float y, float z) {
+    const float halfWidth = 0.3f;
+    const int minX = (int)floor(x - halfWidth);
+    const int maxX = (int)floor(x + halfWidth);
+    const int minZ = (int)floor(z - halfWidth);
+    const int maxZ = (int)floor(z + halfWidth);
+    const int yi = (int)floor(y - 0.1f);
+
+    for (int xi = minX; xi <= maxX; ++xi) {
+        for (int zi = minZ; zi <= maxZ; ++zi) {
+            if (xi < 0 || xi >= CHUNK_SIZE || yi < 0 || yi >= CHUNK_HEIGHT || zi < 0 || zi >= CHUNK_SIZE)
+                return true;
+            if (Chunk[xi][yi][zi] != 0) return true;
+        }
+    }
+    return false;
 }
 
 int main()
@@ -186,6 +242,8 @@ int main()
 
     consoleDemoInit();
     chunkStart(Chunk);
+    iprintf("Connecting to multiplayer server...\n");
+    multiplayerInit();
 
     while (pmMainLoop())
     {
@@ -246,7 +304,13 @@ int main()
             isGrounded = false;
         }
 
-        if (keysD & KEY_R) breakBlockLookedAt(x, y, z, camRotX, camRotY);
+        if ((keysD & KEY_R) && breakBlockLookedAt(x, y, z, camRotX, camRotY)) {
+            multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+        }
+        if ((keysD & KEY_L) && placeBlockLookedAt(x, y, z, camRotX, camRotY, buildableBlocks[currentBlockIndex])) {
+            multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+        }
+        if (keysD & KEY_SELECT) currentBlockIndex = (currentBlockIndex + 1) % 7;
 
         // ==========================================
         // 3. MOVIMENTAÇÃO LATERAL (EIXOS X / Z)
@@ -271,6 +335,8 @@ int main()
                 z = targetZ;
             }
         }
+
+        multiplayerUpdate(x, y, z);
 
         // ==========================================
         // 4. MATRIZES E MATERIAIS GL
@@ -300,14 +366,21 @@ int main()
         // ==========================================
         glBindTexture(0, textureID);
         chunkRender(Chunk, (int)x, (int)y, (int)z, camRotY);
+        multiplayerRenderPlayers();
 
         glFlush(0);
         swiWaitForVBlank();
 
         // Debug
         consoleClear();
-        iprintf("\nX: %d | Y: %d | Z: %d", int(x), int(y), int(z));
-        iprintf("\nGround: %d\n", isGrounded);
+        iprintf("=== MineDS v1.1 ===\n");
+        iprintf("X: %d | Y: %d | Z: %d\n", (int)x, (int)y, (int)z);
+        iprintf("Ground: %s\n", isGrounded ? "Yes" : "No");
+        iprintf("Block: %s\n", blockNames[currentBlockIndex]);
+        iprintf("Network: %s (ID %u)\n", multiplayerTransportOpen() ?
+            (multiplayerConnected() ? "online" : "connecting") : "offline",
+            multiplayerPlayerId());
+        iprintf("L: Place | R: Break\nSELECT: Switch Block\n");
     }
 
     return 0;

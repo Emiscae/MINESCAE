@@ -179,7 +179,7 @@ public:
             frequency *= 2.0;
         }
     }
-}; // CORREÇÃO: A classe termina aqui!
+}; 
 
 
 
@@ -417,17 +417,6 @@ void generateSimpleCave(int chunkX, int chunkZ, uint8_t Chunk[CHUNK_SIZE][CHUNK_
 }
 
 void chunkStart(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]){
-    /*for(int x = 0; x < CHUNK_SIZE; x++){
-        for(int y = 0; y < CHUNK_HEIGHT; y++){
-            for(int z = 0; z < CHUNK_SIZE; z++){
-                if(y > 14) Chunk[x][y][z] = 1;
-                else if(y < 15 && y > 3) Chunk[x][y][z] = 2;
-                else Chunk[x][y][z] = 7;
-            }
-        }
-    }
-    Chunk[3][3][3] = 0;
-    Chunk[3][2][2] = 0;*/
     uint64_t seed = 64315;
     JavaRandom rand(seed);
     

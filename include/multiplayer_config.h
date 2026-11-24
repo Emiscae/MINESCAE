@@ -1,0 +1,4 @@
+#pragma once
+
+#define MULTIPLAYER_SERVER_IP "192.168.1.101"
+#define MULTIPLAYER_SERVER_PORT 4242
