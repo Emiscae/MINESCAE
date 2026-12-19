@@ -10,6 +10,7 @@
 
 #include "multiplayer.h"
 #include "multiplayer_config.h"
+#include "render.h"
 
 extern uint8_t Chunk[16][128][16];
 
@@ -85,6 +86,7 @@ void processPacket(const uint8_t* packet) {
     } else if (packet[0] == kPacketRemoteBlock) {
         if (packet[1] < 16 && packet[2] < 128 && packet[3] < 16) {
             Chunk[packet[1]][packet[2]][packet[3]] = packet[4];
+            markChunkDisplayListsDirtyForBlock(packet[2]);
         }
     } else if (packet[0] == kPacketPlayerLeft && id > 0 && id <= MULTIPLAYER_MAX_PLAYERS) {
         remotePlayers[id].active = false;

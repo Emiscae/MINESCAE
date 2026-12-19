@@ -449,53 +449,9 @@ void chunkRender(
     int playerX, int playerY, int playerZ,
     float camRotY
 ) {
-    int minY = std::max(0, playerY - 16);
-    int maxY = std::min(CHUNK_HEIGHT - 1, playerY + 16);
-
-    // direção da câmera
-    float angleRad = camRotY * (M_PI / 180.0f);
-
-    float dirX = sinf(angleRad);
-    float dirZ = -cosf(angleRad);
-
-    for (int x = 0; x < CHUNK_SIZE; x++) {
-        for (int z = 0; z < CHUNK_SIZE; z++) {
-
-            float dx = x - playerX;
-            float dz = z - playerZ;
-
-            float dist = sqrtf(dx * dx + dz * dz);
-
-            // evita divisão por zero e renderiza perto do player
-            if (dist < 4.0f) {
-                for (int y = minY; y <= maxY; y++) {
-                    if (Chunk[x][y][z] != 0) {
-                        renderBlock(x, y, z, Chunk);
-                    }
-                }
-                continue;
-            }
-
-            // normaliza direção até a coluna
-            dx /= dist;
-            dz /= dist;
-
-            // produto escalar
-            float dot = (dx * dirX) + (dz * dirZ);
-
-            // culling: ignora o que está atrás
-            // 0.0 = 180°
-            // 0.5 = ~120° de FOV
-            // 0.7 = ~90° de FOV
-            if (dot < 0.3f) {
-                continue;
-            }
-
-            for (int y = minY; y <= maxY; y++) {
-                if (Chunk[x][y][z] != 0) {
-                    renderBlock(x, y, z, Chunk);
-                }
-            }
-        }
-    }
+    (void)Chunk;
+    (void)playerX;
+    (void)playerZ;
+    (void)camRotY;
+    renderChunkDisplayLists(playerY);
 }

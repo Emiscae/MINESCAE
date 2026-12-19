@@ -90,6 +90,7 @@ bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
             // Se encontrar qualquer bloco diferente de 0 (Ar)
             if (Chunk[blockX][blockY][blockZ] != 0) {
                 Chunk[blockX][blockY][blockZ] = 0; // Quebra o bloco!
+                markChunkDisplayListsDirtyForBlock(blockY);
                 changedBlockX = blockX;
                 changedBlockY = blockY;
                 changedBlockZ = blockZ;
@@ -158,6 +159,7 @@ bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
 
                     if (!intersects) {
                         Chunk[lastBlockX][lastBlockY][lastBlockZ] = blockType;
+                        markChunkDisplayListsDirtyForBlock(lastBlockY);
                         changedBlockX = lastBlockX;
                         changedBlockY = lastBlockY;
                         changedBlockZ = lastBlockZ;
@@ -242,6 +244,8 @@ int main()
 
     consoleDemoInit();
     chunkStart(Chunk);
+    buildChunkDisplayLists(Chunk);
+
     iprintf("Connecting to multiplayer server...\n");
     multiplayerInit();
 
