@@ -395,6 +395,9 @@ class DistributedBlockWorkerServer:
                     raise ValueError("invalid worker frame length")
                 request = recv_exact(connection, length)
 
+                if request and request[0] in (LEGACY_SNAPSHOT, LEGACY_SET):
+                    connection.settimeout(None)
+
                 if len(request) == 1 and request[0] == LEGACY_SNAPSHOT:
                     blocks = list(self.store.blocks().values())
                     payload = bytearray((LEGACY_SNAPSHOT_RESULT,))

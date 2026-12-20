@@ -3,16 +3,16 @@
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <string.h>
+#include <stdio.h>
 
 #include "multiplayer.h"
 #include "multiplayer_config.h"
-#include "render.h"
-
-extern uint8_t Chunk[16][128][16];
+#include "world.h"
 
 namespace {
 const int kPacketHello = 0x01;
@@ -24,6 +24,9 @@ const int kPacketRemoteBlock = 0x83;
 const int kPacketPlayerLeft = 0x84;
 const int kReceiveBufferSize = 512;
 
+// Diagnóstico: mostra na tela em qual etapa a conexão está / parou.
+void step(const char* text) { iprintf("%s\n", text); }
+
 int socketHandle = -1;
 uint8_t assignedPlayerId = 0;
 uint8_t receiveBuffer[kReceiveBufferSize];
@@ -34,6 +37,14 @@ MultiplayerPlayer remotePlayers[MULTIPLAYER_MAX_PLAYERS + 1] = {};
 int16_t readInt16(const uint8_t* data) {
     return static_cast<int16_t>(static_cast<uint16_t>(data[0]) |
                                 (static_cast<uint16_t>(data[1]) << 8));
+}
+
+// Posições em centésimos de bloco cabem em int16 só até ~327 blocos; além disso
+// satura em vez de dar a volta (o protocolo ainda não conhece chunks).
+int16_t clampToInt16(float v) {
+    if (v > 32767.0f) return 32767;
+    if (v < -32768.0f) return -32768;
+    return static_cast<int16_t>(v);
 }
 
 void writeInt16(uint8_t* data, int16_t value) {
@@ -84,9 +95,10 @@ void processPacket(const uint8_t* packet) {
         remotePlayers[id].y = readInt16(packet + 4) / 100.0f;
         remotePlayers[id].z = readInt16(packet + 6) / 100.0f;
     } else if (packet[0] == kPacketRemoteBlock) {
+        // O protocolo usa coordenadas locais do chunk (0,0), que coincidem com as do mundo.
+        // allowUnloaded: se o jogador estiver longe, a edição é aplicada quando o chunk carregar.
         if (packet[1] < 16 && packet[2] < 128 && packet[3] < 16) {
-            Chunk[packet[1]][packet[2]][packet[3]] = packet[4];
-            markChunkDisplayListsDirtyForBlock(packet[2]);
+            worldSetBlock(packet[1], packet[2], packet[3], packet[4], true);
         }
     } else if (packet[0] == kPacketPlayerLeft && id > 0 && id <= MULTIPLAYER_MAX_PLAYERS) {
         remotePlayers[id].active = false;
@@ -140,33 +152,100 @@ void receivePackets() {
 }
 
 bool multiplayerInit() {
-    if (!Wifi_InitDefault(WFC_CONNECT)) return false;
+    step("[1/5] Iniciando Wi-Fi...");
+    if (!Wifi_InitDefault(INIT_ONLY)) { step("ERRO: Wifi_InitDefault"); return false; }
+    Wifi_AutoConnect();
 
+    step("[2/5] Associando ao AP...");
     int waitFrames = 0;
     while (Wifi_AssocStatus() != ASSOCSTATUS_ASSOCIATED && waitFrames < 600) {
+        if (Wifi_AssocStatus() == ASSOCSTATUS_CANNOTCONNECT) break;
         swiWaitForVBlank();
         ++waitFrames;
     }
-    if (Wifi_AssocStatus() != ASSOCSTATUS_ASSOCIATED) return false;
+    if (Wifi_AssocStatus() != ASSOCSTATUS_ASSOCIATED) {
+        iprintf("ERRO: Wi-Fi nao associou\n(status %d)\n", (int)Wifi_AssocStatus());
+        return false;
+    }
 
+    step("[3/5] Criando socket...");
     socketHandle = socket(AF_INET, SOCK_STREAM, 0);
-    if (socketHandle < 0) return false;
+    if (socketHandle < 0) { step("ERRO: socket()"); return false; }
+
+    int nonBlocking = 1;
+    if (ioctl(socketHandle, FIONBIO, &nonBlocking) < 0) {
+        disconnectSocket();
+        return false;
+    }
 
     sockaddr_in serverAddress = {};
     serverAddress.sin_family = AF_INET;
     serverAddress.sin_port = htons(MULTIPLAYER_SERVER_PORT);
-    if (inet_aton(MULTIPLAYER_SERVER_IP, &serverAddress.sin_addr) == 0 ||
-        connect(socketHandle, reinterpret_cast<sockaddr*>(&serverAddress), sizeof(serverAddress)) < 0) {
+    if (inet_aton(MULTIPLAYER_SERVER_IP, &serverAddress.sin_addr) == 0) {
         disconnectSocket();
         return false;
     }
 
-    const uint8_t hello = kPacketHello;
-    if (!sendPacket(&hello, 1)) {
+    iprintf("[4/5] Conectando a\n%s:%d...\n", MULTIPLAYER_SERVER_IP, MULTIPLAYER_SERVER_PORT);
+    const int connectResult = connect(
+        socketHandle, reinterpret_cast<sockaddr*>(&serverAddress), sizeof(serverAddress));
+    if (connectResult < 0 && errno != EINPROGRESS && errno != EWOULDBLOCK && errno != EAGAIN) {
+        iprintf("ERRO: connect() errno=%d\n", errno);
         disconnectSocket();
         return false;
     }
-    receivePackets();
+
+    bool connected = connectResult == 0;
+    for (int attempt = 0; attempt < 300 && !connected; ++attempt) {
+        fd_set writeSet;
+        FD_ZERO(&writeSet);
+        FD_SET(socketHandle, &writeSet);
+        timeval pollTimeout = {0, 0};
+        const int ready = select(socketHandle + 1, 0, &writeSet, 0, &pollTimeout);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            disconnectSocket();
+            return false;
+        }
+        if (ready > 0) {
+            int socketError = 0;
+            socklen_t errorLength = sizeof(socketError);
+            if (getsockopt(socketHandle, SOL_SOCKET, SO_ERROR, &socketError, &errorLength) < 0 ||
+                socketError != 0) {
+                iprintf("ERRO: SO_ERROR=%d errno=%d\n", socketError, errno);
+                disconnectSocket();
+                return false;
+            }
+            connected = true;
+        } else {
+            swiWaitForVBlank();
+        }
+    }
+    if (!connected) {
+        step("ERRO: timeout no connect\n(IP/firewall/servidor?)");
+        disconnectSocket();
+        return false;
+    }
+
+    int blocking = 0;
+    if (ioctl(socketHandle, FIONBIO, &blocking) < 0) {
+        disconnectSocket();
+        return false;
+    }
+
+    step("[5/5] Enviando hello...");
+    const uint8_t hello = kPacketHello;
+    if (!sendPacket(&hello, 1)) {
+        step("ERRO: send(hello)");
+        disconnectSocket();
+        return false;
+    }
+    // Espera o welcome (até ~2 s) para multiplayerConnected() já valer ao entrar no jogo.
+    for (int i = 0; i < 120 && socketHandle >= 0 && assignedPlayerId == 0; ++i) {
+        receivePackets();
+        swiWaitForVBlank();
+    }
+    if (socketHandle < 0) step("ERRO: servidor recusou/fechou");
     return socketHandle >= 0;
 }
 
@@ -187,9 +266,9 @@ void multiplayerUpdate(float x, float y, float z) {
     if (++frameCounter % 3 == 0) {
         uint8_t packet[7];
         packet[0] = kPacketPlayer;
-        writeInt16(packet + 1, static_cast<int16_t>(x * 100.0f));
-        writeInt16(packet + 3, static_cast<int16_t>(y * 100.0f));
-        writeInt16(packet + 5, static_cast<int16_t>(z * 100.0f));
+        writeInt16(packet + 1, clampToInt16(x * 100.0f));
+        writeInt16(packet + 3, clampToInt16(y * 100.0f));
+        writeInt16(packet + 5, clampToInt16(z * 100.0f));
         if (!sendPacket(packet, sizeof(packet))) {
             disconnectSocket();
             return;

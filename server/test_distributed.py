@@ -10,13 +10,13 @@ from io import StringIO
 
 try:
     from .distributed import (
-        BlockSQLiteStore, BlockEvent, LamportClock,
+        BlockSQLiteStore, BlockEvent, LamportClock, DistributedBlockStoreClient,
         DistributedBlockWorkerServer,
     )
     from .server import CLIENT_BLOCK, Peer, RelayServer
 except ImportError:
     from distributed import (
-        BlockSQLiteStore, BlockEvent, LamportClock,
+        BlockSQLiteStore, BlockEvent, LamportClock, DistributedBlockStoreClient,
         DistributedBlockWorkerServer,
     )
     from server import CLIENT_BLOCK, Peer, RelayServer
@@ -107,6 +107,27 @@ class ReplicationTests(unittest.TestCase):
             self.assertEqual(store_a.blocks(), store_b.blocks())
             store_a.close()
             store_b.close()
+
+    def test_legacy_coordinator_connection_survives_idle_timeout(self):
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+
+        worker = DistributedBlockWorkerServer(
+            host="127.0.0.1", port=port, node_id="worker-idle", role="leader",
+            db_path=os.path.join(self.directory.name, "worker-idle.sqlite3"), timeout=0.1,
+        )
+        self.start_worker(worker)
+        time.sleep(0.05)
+
+        client = DistributedBlockStoreClient("127.0.0.1", port, timeout=1.0)
+        try:
+            self.assertEqual(client.snapshot(), {})
+            time.sleep(0.2)
+            self.assertEqual(client.set_block((3, 4, 5, 9)), (3, 4, 5, 9))
+        finally:
+            client.close()
 
     def test_real_tcp_replication_and_snapshot_recovery(self):
         def free_port():

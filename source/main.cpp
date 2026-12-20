@@ -2,14 +2,13 @@
 #include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
+#include <limits.h>
 
 #include "texture_bin.h"
 #include "render.h"
-#include "chunk.h"
+#include "world.h"
 #include "multiplayer.h"
 
-#define CHUNK_SIZE 16
-#define CHUNK_HEIGHT 128
 #define EYE_HEIGHT 1.62f
 #define GRAVITY   0.020f
 #define JUMP_FORCE 0.22f
@@ -22,7 +21,14 @@
 float moveSpeed = 0.072f;
 ///////
 
-uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE] = {0};
+const uint64_t WORLD_SEED = 64315;
+
+// O protocolo multiplayer ainda usa coordenadas locais de 8 bits, então só o chunk
+// (0,0) é sincronizado com o servidor (veja MULTIPLAYER.md).
+static bool multiplayerSyncsBlock(int x, int z) {
+    return x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE;
+}
+
 int changedBlockX = -1;
 int changedBlockY = -1;
 int changedBlockZ = -1;
@@ -39,9 +45,8 @@ bool collides(float newX, float newY, float newZ) {
     for (int xi = minX; xi <= maxX; xi++) {
         for (int zi = minZ; zi <= maxZ; zi++) {
             for (int yi = minY; yi <= maxY; yi++) {
-                if (xi < 0 || xi >= CHUNK_SIZE || yi < 0 || yi >= CHUNK_HEIGHT || zi < 0 || zi >= CHUNK_SIZE)
-                    return true; // fora do mundo = sólido
-                if (Chunk[xi][yi][zi] != 0) return true;
+                // Fora da altura do mundo ou em chunk ainda não carregado = sólido
+                if (worldIsSolid(xi, yi, zi)) return true;
             }
         }
     }
@@ -82,21 +87,14 @@ bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
         int blockY = (int)floor(rayY);
         int blockZ = (int)floor(rayZ);
 
-        // Garante que o raio não saiu dos limites do Chunk
-        if (blockX >= 0 && blockX < CHUNK_SIZE &&
-            blockY >= 0 && blockY < CHUNK_HEIGHT &&
-            blockZ >= 0 && blockZ < CHUNK_SIZE) {
-            
-            // Se encontrar qualquer bloco diferente de 0 (Ar)
-            if (Chunk[blockX][blockY][blockZ] != 0) {
-                Chunk[blockX][blockY][blockZ] = 0; // Quebra o bloco!
-                markChunkDisplayListsDirtyForBlock(blockY);
-                changedBlockX = blockX;
-                changedBlockY = blockY;
-                changedBlockZ = blockZ;
-                changedBlockType = 0;
-                return true; // Sucesso
-            }
+        // Se encontrar qualquer bloco diferente de 0 (Ar). Chunks não carregados contam como ar.
+        if (worldGetBlock(blockX, blockY, blockZ) != 0) {
+            worldSetBlock(blockX, blockY, blockZ, 0); // Quebra o bloco!
+            changedBlockX = blockX;
+            changedBlockY = blockY;
+            changedBlockZ = blockZ;
+            changedBlockType = 0;
+            return true; // Sucesso
         }
     }
     return false; // Nenhum bloco no alcance
@@ -117,9 +115,9 @@ bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
     float maxDistance = 5.0f;
     float step = 0.05f;
 
-    int lastBlockX = -1;
-    int lastBlockY = -1;
-    int lastBlockZ = -1;
+    int lastBlockX = INT_MIN;
+    int lastBlockY = INT_MIN;
+    int lastBlockZ = INT_MIN;
 
     for (float dist = 0; dist < maxDistance; dist += step) {
         rayX += dirX * step;
@@ -130,45 +128,35 @@ bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
         int blockY = (int)floor(rayY);
         int blockZ = (int)floor(rayZ);
 
-        if (blockX >= 0 && blockX < CHUNK_SIZE &&
-            blockY >= 0 && blockY < CHUNK_HEIGHT &&
-            blockZ >= 0 && blockZ < CHUNK_SIZE) {
+        if (worldGetBlock(blockX, blockY, blockZ) != 0) {
+            if (lastBlockX != INT_MIN) {
+                float pMinX = playerX - 0.3f;
+                float pMaxX = playerX + 0.3f;
+                float pMinZ = playerZ - 0.3f;
+                float pMaxZ = playerZ + 0.3f;
+                float pMinY = playerY;
+                float pMaxY = playerY + 1.8f;
 
-            if (Chunk[blockX][blockY][blockZ] != 0) {
-                if (lastBlockX >= 0 && lastBlockX < CHUNK_SIZE &&
-                    lastBlockY >= 0 && lastBlockY < CHUNK_HEIGHT &&
-                    lastBlockZ >= 0 && lastBlockZ < CHUNK_SIZE) {
+                float bMinX = (float)lastBlockX;
+                float bMaxX = (float)(lastBlockX + 1);
+                float bMinZ = (float)lastBlockZ;
+                float bMaxZ = (float)(lastBlockZ + 1);
+                float bMinY = (float)lastBlockY;
+                float bMaxY = (float)(lastBlockY + 1);
 
-                    float pMinX = playerX - 0.3f;
-                    float pMaxX = playerX + 0.3f;
-                    float pMinZ = playerZ - 0.3f;
-                    float pMaxZ = playerZ + 0.3f;
-                    float pMinY = playerY;
-                    float pMaxY = playerY + 1.8f;
+                bool intersects = (pMinX < bMaxX && pMaxX > bMinX) &&
+                                  (pMinY < bMaxY && pMaxY > bMinY) &&
+                                  (pMinZ < bMaxZ && pMaxZ > bMinZ);
 
-                    float bMinX = (float)lastBlockX;
-                    float bMaxX = (float)(lastBlockX + 1);
-                    float bMinZ = (float)lastBlockZ;
-                    float bMaxZ = (float)(lastBlockZ + 1);
-                    float bMinY = (float)lastBlockY;
-                    float bMaxY = (float)(lastBlockY + 1);
-
-                    bool intersects = (pMinX < bMaxX && pMaxX > bMinX) &&
-                                      (pMinY < bMaxY && pMaxY > bMinY) &&
-                                      (pMinZ < bMaxZ && pMaxZ > bMinZ);
-
-                    if (!intersects) {
-                        Chunk[lastBlockX][lastBlockY][lastBlockZ] = blockType;
-                        markChunkDisplayListsDirtyForBlock(lastBlockY);
-                        changedBlockX = lastBlockX;
-                        changedBlockY = lastBlockY;
-                        changedBlockZ = lastBlockZ;
-                        changedBlockType = blockType;
-                        return true;
-                    }
+                if (!intersects && worldSetBlock(lastBlockX, lastBlockY, lastBlockZ, blockType)) {
+                    changedBlockX = lastBlockX;
+                    changedBlockY = lastBlockY;
+                    changedBlockZ = lastBlockZ;
+                    changedBlockType = blockType;
+                    return true;
                 }
-                return false;
             }
+            return false;
         }
         lastBlockX = (int)floor(rayX);
         lastBlockY = (int)floor(rayY);
@@ -187,9 +175,7 @@ bool hasFloor(float x, float y, float z) {
 
     for (int xi = minX; xi <= maxX; ++xi) {
         for (int zi = minZ; zi <= maxZ; ++zi) {
-            if (xi < 0 || xi >= CHUNK_SIZE || yi < 0 || yi >= CHUNK_HEIGHT || zi < 0 || zi >= CHUNK_SIZE)
-                return true;
-            if (Chunk[xi][yi][zi] != 0) return true;
+            if (worldIsSolid(xi, yi, zi)) return true;
         }
     }
     return false;
@@ -243,11 +229,57 @@ int main()
     );
 
     consoleDemoInit();
-    chunkStart(Chunk);
-    buildChunkDisplayLists(Chunk);
 
-    iprintf("Connecting to multiplayer server...\n");
-    multiplayerInit();
+    iprintf("Multiplayer Server\n");
+    iprintf("Connect? <A> Yes <B> No");
+    while(pmMainLoop()){
+        scanKeys();
+        u16 keysM = keysDown();
+
+        if (keysM & KEY_A){
+            consoleClear();
+            iprintf("Connecting to multiplayer server...\n");
+            if(!multiplayerInit()){
+                consoleClear();
+                iprintf("Failed to connect to server.\n");
+                iprintf("Press <A> to try again\n or <B> to continue offline.\n");
+                bool retryConnection = false;
+                bool continueOffline = false;
+                while(pmMainLoop()){
+                    scanKeys();
+                    u16 retryKeys = keysDown();
+                    if(retryKeys & KEY_A){
+                        retryConnection = true;
+                        break;
+                    }
+                    if(retryKeys & KEY_B){
+                        continueOffline = true;
+                        break;
+                    }
+                }
+                if(continueOffline){
+                    consoleClear();
+                    iprintf("Generating spawn chunk...\n");
+                    worldInit(WORLD_SEED);
+                    worldPreload(0, 0);
+                    break;
+                }
+                if(retryConnection) continue;
+            }
+            consoleClear();
+            iprintf("Generating spawn chunk...\n");
+            worldInit(WORLD_SEED);
+            worldPreload(0, 0);
+            break;
+        }
+        if (keysM & KEY_B){
+            consoleClear();
+            iprintf("Generating spawn chunk...\n");
+            worldInit(WORLD_SEED);
+            worldPreload(0, 0);   // o resto do mundo é gerado aos poucos, conforme o jogador anda
+            break;
+        }
+    }
 
     while (pmMainLoop())
     {
@@ -309,10 +341,12 @@ int main()
         }
 
         if ((keysD & KEY_R) && breakBlockLookedAt(x, y, z, camRotX, camRotY)) {
-            multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+            if (multiplayerSyncsBlock(changedBlockX, changedBlockZ))
+                multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
         }
         if ((keysD & KEY_L) && placeBlockLookedAt(x, y, z, camRotX, camRotY, buildableBlocks[currentBlockIndex])) {
-            multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+            if (multiplayerSyncsBlock(changedBlockX, changedBlockZ))
+                multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
         }
         if (keysD & KEY_SELECT) currentBlockIndex = (currentBlockIndex + 1) % 7;
 
@@ -342,6 +376,9 @@ int main()
 
         multiplayerUpdate(x, y, z);
 
+        // Streaming de chunks: gera/remonta um pouco por frame conforme o jogador anda
+        worldUpdate(x, y, z);
+
         // ==========================================
         // 4. MATRIZES E MATERIAIS GL
         // ==========================================
@@ -369,7 +406,7 @@ int main()
         // 5. RENDER E SINCRONISMO
         // ==========================================
         glBindTexture(0, textureID);
-        chunkRender(Chunk, (int)x, (int)y, (int)z, camRotY);
+        worldRender(x, y, z, camRotY);
         multiplayerRenderPlayers();
 
         glFlush(0);
@@ -377,14 +414,14 @@ int main()
 
         // Debug
         consoleClear();
-        iprintf("=== MineDS v1.1 ===\n");
-        iprintf("X: %d | Y: %d | Z: %d\n", (int)x, (int)y, (int)z);
+        iprintf("X: %d\nY: %d\nZ: %d\n", (int)floorf(x), (int)y, (int)floorf(z));
+        iprintf("Chunk: %d,%d\nPending: %d%s\n", (int)floorf(x) >> 4, (int)floorf(z) >> 4,
+                worldPendingChunkCount(x, z), worldGenerating() ? " (gen)" : "");
         iprintf("Ground: %s\n", isGrounded ? "Yes" : "No");
         iprintf("Block: %s\n", blockNames[currentBlockIndex]);
         iprintf("Network: %s (ID %u)\n", multiplayerTransportOpen() ?
             (multiplayerConnected() ? "online" : "connecting") : "offline",
             multiplayerPlayerId());
-        iprintf("L: Place | R: Break\nSELECT: Switch Block\n");
     }
 
     return 0;

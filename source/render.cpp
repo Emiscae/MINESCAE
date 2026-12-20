@@ -5,9 +5,6 @@
 #include "render.h"
 #include "DisplayListBuilder.h"
 
-#define CHUNK_SIZE 16
-#define CHUNK_HEIGHT 128
-
 // vértices do cubo
 v16 CubeVectors[] = {
     floattov16(0.0), floattov16(0.0), floattov16(1.0),
@@ -186,13 +183,6 @@ void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CH
 }
 
 namespace {
-const int DISPLAY_LIST_BAND_HEIGHT = 8;
-const int DISPLAY_LIST_BAND_COUNT = CHUNK_HEIGHT / DISPLAY_LIST_BAND_HEIGHT;
-const int DISPLAY_LIST_QUADRANTS = 4;
-
-u32* s_bandLists[DISPLAY_LIST_BAND_COUNT][DISPLAY_LIST_QUADRANTS] = {};
-bool s_bandDirty[DISPLAY_LIST_BAND_COUNT] = {};
-uint8_t (*s_cachedChunk)[CHUNK_HEIGHT][CHUNK_SIZE] = nullptr;
 
 void setTextureForBlock(uint8_t block, int face) {
     switch (block) {
@@ -219,21 +209,35 @@ void setTextureForBlock(uint8_t block, int face) {
     }
 }
 
-bool faceVisible(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int x, int y, int z, int face) {
+// Faces na borda do chunk olham para o chunk vizinho. Se ele ainda não foi gerado,
+// a face fica escondida (o mundo remonta a faixa quando o vizinho chegar).
+bool faceVisible(ConstBlockData Chunk, const ChunkNeighbors& n, int x, int y, int z, int face) {
     if (face == 0) return y == 0 || Chunk[x][y - 1][z] == 0;
-    if (face == 1) return z == CHUNK_SIZE - 1 || Chunk[x][y][z + 1] == 0;
-    if (face == 2) return x == CHUNK_SIZE - 1 || Chunk[x + 1][y][z] == 0;
-    if (face == 3) return z == 0 || Chunk[x][y][z - 1] == 0;
-    if (face == 4) return x == 0 || Chunk[x - 1][y][z] == 0;
+    if (face == 1) {
+        if (z == CHUNK_SIZE - 1) return n.posZ && n.posZ[x][y][0] == 0;
+        return Chunk[x][y][z + 1] == 0;
+    }
+    if (face == 2) {
+        if (x == CHUNK_SIZE - 1) return n.posX && n.posX[0][y][z] == 0;
+        return Chunk[x + 1][y][z] == 0;
+    }
+    if (face == 3) {
+        if (z == 0) return n.negZ && n.negZ[x][y][CHUNK_SIZE - 1] == 0;
+        return Chunk[x][y][z - 1] == 0;
+    }
+    if (face == 4) {
+        if (x == 0) return n.negX && n.negX[CHUNK_SIZE - 1][y][z] == 0;
+        return Chunk[x - 1][y][z] == 0;
+    }
     return y == CHUNK_HEIGHT - 1 || Chunk[x][y + 1][z] == 0;
 }
 
-void buildBandGeometry(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int band, int quadrant, DisplayListBuilder& b) {
+void buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, int band, int quadrant, DisplayListBuilder& b) {
     b.polyFormat(POLY_ALPHA(31) | POLY_CULL_BACK | POLY_FOG);
     b.begin(GL_QUADS);
 
-    int yStart = band * DISPLAY_LIST_BAND_HEIGHT;
-    int yEnd = yStart + DISPLAY_LIST_BAND_HEIGHT;
+    int yStart = band * MESH_BAND_HEIGHT;
+    int yEnd = yStart + MESH_BAND_HEIGHT;
     int xOrigin = (quadrant & 1) ? 8 : 0;
     int zOrigin = (quadrant & 2) ? 8 : 0;
     int xEnd = xOrigin + 8;
@@ -250,7 +254,7 @@ void buildBandGeometry(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int 
                 v16 bz = inttov16(z - zOrigin - 4);
 
                 for (int face = 0; face < 6; face++) {
-                    if (!faceVisible(Chunk, x, y, z, face)) continue;
+                    if (!faceVisible(Chunk, neighbors, x, y, z, face)) continue;
 
                     setTextureForBlock(block, face);
                     b.normal(normals[face]);
@@ -272,10 +276,21 @@ void buildBandGeometry(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int 
     b.end();
 }
 
-void rebuildBand(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int band) {
-    for (int quadrant = 0; quadrant < DISPLAY_LIST_QUADRANTS; quadrant++) {
+} // namespace
+
+void meshFree(ChunkMesh& mesh) {
+    for (int band = 0; band < MESH_BAND_COUNT; band++) {
+        for (int q = 0; q < MESH_QUADRANTS; q++) {
+            delete[] mesh.lists[band][q];
+            mesh.lists[band][q] = nullptr;
+        }
+    }
+}
+
+void meshRebuildBand(ChunkMesh& mesh, ConstBlockData Chunk, const ChunkNeighbors& neighbors, int band) {
+    for (int quadrant = 0; quadrant < MESH_QUADRANTS; quadrant++) {
         DisplayListBuilder count(nullptr);
-        buildBandGeometry(Chunk, band, quadrant, count);
+        buildBandGeometry(Chunk, neighbors, band, quadrant, count);
         u32 wordCount = count.finish();
 
         u32* list = nullptr;
@@ -283,7 +298,7 @@ void rebuildBand(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int band) 
             list = new (std::nothrow) u32[wordCount + 1];
             if (list) {
                 DisplayListBuilder write(list, wordCount);
-                buildBandGeometry(Chunk, band, quadrant, write);
+                buildBandGeometry(Chunk, neighbors, band, quadrant, write);
                 write.finish();
                 if (write.overflowed()) {
                     delete[] list;
@@ -292,68 +307,30 @@ void rebuildBand(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int band) 
             }
         }
 
-        if (s_bandLists[band][quadrant]) delete[] s_bandLists[band][quadrant];
-        s_bandLists[band][quadrant] = list;
-    }
-    s_bandDirty[band] = false;
-}
-}
-
-void buildChunkDisplayLists(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]) {
-    s_cachedChunk = (uint8_t(*)[CHUNK_HEIGHT][CHUNK_SIZE])Chunk;
-    for (int band = 0; band < DISPLAY_LIST_BAND_COUNT; band++) {
-        s_bandDirty[band] = true;
-        rebuildBand(Chunk, band);
+        delete[] mesh.lists[band][quadrant];
+        mesh.lists[band][quadrant] = list;
     }
 }
 
-void markChunkDisplayListsDirtyForBlock(int y) {
-    // Atualiza a faixa do bloco e as faixas dos vizinhos verticais.
-    for (int affectedY = y - 1; affectedY <= y + 1; affectedY++) {
-
-        if (affectedY < 0 || affectedY >= CHUNK_HEIGHT)
-            continue;
-
-        int band = affectedY / DISPLAY_LIST_BAND_HEIGHT;
-
-        s_bandDirty[band] = true;
-    }
-}
-
-void renderChunkDisplayLists(int playerY) {
-    if (s_cachedChunk) {
-        for (int band = 0; band < DISPLAY_LIST_BAND_COUNT; band++) {
-            if (s_bandDirty[band]) {
-                rebuildBand(s_cachedChunk, band);
-                break;
-            }
-        }
-    }
-
-    int minY = playerY - 16;
-    int maxY = playerY + 16;
-    if (minY < 0) minY = 0;
-    if (maxY >= CHUNK_HEIGHT) maxY = CHUNK_HEIGHT - 1;
-
-    int minBand = minY / DISPLAY_LIST_BAND_HEIGHT;
-    int maxBand = maxY / DISPLAY_LIST_BAND_HEIGHT;
-
+bool meshDraw(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand) {
     for (int band = minBand; band <= maxBand; band++) {
-        for (int q = 0; q < DISPLAY_LIST_QUADRANTS; q++) {
-            u32* list = s_bandLists[band][q];
+        for (int q = 0; q < MESH_QUADRANTS; q++) {
+            u32* list = mesh.lists[band][q];
             if (!list || list[0] == 0) continue;
 
-            if (GFX_VERTEX_RAM_USAGE >= 5500 || GFX_POLYGON_RAM_USAGE >= 1850) break;
-            glPushMatrix();
+            if (GFX_VERTEX_RAM_USAGE >= 5500 || GFX_POLYGON_RAM_USAGE >= 1850) return false;
+
             int xOrigin = (q & 1) ? 8 : 0;
             int zOrigin = (q & 2) ? 8 : 0;
+            glPushMatrix();
             glTranslatef32(
-                inttof32(xOrigin + 4),
-                inttof32(band * DISPLAY_LIST_BAND_HEIGHT + 4),
-                inttof32(zOrigin + 4)
+                inttof32(originX + xOrigin + 4),
+                inttof32(band * MESH_BAND_HEIGHT + 4),
+                inttof32(originZ + zOrigin + 4)
             );
             glCallList(list);
             glPopMatrix(1);
         }
     }
+    return true;
 }

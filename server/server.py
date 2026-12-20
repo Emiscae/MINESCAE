@@ -398,8 +398,15 @@ class RelayServer:
     def _handle_connection(self, connection, address):
         peer = None
         try:
-            if connection.recv(1) != bytes((CLIENT_HELLO,)):
-                print(f"Rejected connection from {address[0]}:{address[1]}: invalid hello", flush=True)
+            hello = connection.recv(1)
+
+            if hello != bytes((CLIENT_HELLO,)):
+                received = hello.hex() if hello else "EOF (conexão encerrada)"
+                print(
+                    f"Rejected connection from {address[0]}:{address[1]}: "
+                    f"invalid hello (received={received})",
+                    flush=True
+                )
                 return
             peer = self._register(connection, address)
             if peer is None:
