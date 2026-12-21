@@ -8,6 +8,7 @@
 #include "render.h"
 #include "world.h"
 #include "multiplayer.h"
+#include "gui.h"
 
 #define EYE_HEIGHT 1.62f
 #define GRAVITY   0.020f
@@ -408,6 +409,8 @@ int main()
         glBindTexture(0, textureID);
         worldRender(x, y, z, camRotY);
         multiplayerRenderPlayers();
+
+        drawCrosshair();
 
         glFlush(0);
         swiWaitForVBlank();
