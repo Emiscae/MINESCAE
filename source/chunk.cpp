@@ -17,7 +17,8 @@ enum BlockID {
     LOG = 17,    // Madeira do tronco
     LEAVES = 18, // Folhas
     SAND = 12,
-    WATER = 9
+    WATER = 9,
+    OBSIDIAN = 10
 };
 
 const int CHUNK_X = 16;

@@ -101,8 +101,8 @@ bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
     return false; // Nenhum bloco no alcance
 }
 
-const uint8_t buildableBlocks[] = {1, 2, 3, 7, 12, 17, 18}; // Stone, Grass, Dirt, TNT, Sand, Log, Leaves
-const char* blockNames[] = {"Stone", "Grass", "Dirt", "TNT", "Sand", "Log", "Leaves"};
+const uint8_t buildableBlocks[] = {1, 2, 3, 7, 10, 12, 17, 18}; // Stone, Grass, Dirt, TNT, Sand, Log, Leaves
+const char* blockNames[] = {"Stone", "Grass", "Dirt", "TNT", "Obsidian", "Sand", "Log", "Leaves"};
 int currentBlockIndex = 0;
 
 bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY, uint8_t blockType) {
