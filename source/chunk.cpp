@@ -18,7 +18,8 @@ enum BlockID {
     LEAVES = 18, // Folhas
     SAND = 12,
     WATER = 9,
-    OBSIDIAN = 10
+    OBSIDIAN = 10,
+    DIAMONDBLOCK = 11
 };
 
 const int CHUNK_X = 16;

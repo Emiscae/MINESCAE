@@ -136,6 +136,9 @@ void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CH
                 case 10: // Obsidian
                     setTextureTile(5, 2, i);
                     break;
+                case 11: // Diamond Block
+                    setTextureTile(8, 1, i);
+                    break;
                 case 12: // Sand
                     setTextureTile(2, 1, i);
                     break;
@@ -198,6 +201,7 @@ void setTextureForBlock(uint8_t block, int face) {
         case 3: setTextureTile(2, 0, face); break;
         case 9: setTextureTile(15, 13, face); break;
         case 10: setTextureTile(5, 2, face); break;
+        case 11: setTextureTile(8, 1, face); break;
         case 12: setTextureTile(2, 1, face); break;
         case 17:
             if (face == 5 || face == 0) setTextureTile(5, 1, face);
