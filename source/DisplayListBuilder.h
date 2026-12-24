@@ -9,6 +9,7 @@ public:
     void polyFormat(u32 attr);
     void begin(int primitive);
     void normal(u32 packedNormal);
+    void color(u16 rgb15);
     void texCoordPacked(u32 packedUV);
     void vertex16(v16 x, v16 y, v16 z);
     void end();

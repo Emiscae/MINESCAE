@@ -1,9 +1,11 @@
+#include <nds.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "world.h"
 #include "render.h"
+#include "biome.h"
 
 namespace {
 
@@ -121,7 +123,7 @@ void notifyNeighbors(const Slot& s) {
                 else if (d == 1) { mine = n->blocks[0][y][i];              theirs = s.blocks[CHUNK_SIZE - 1][y][i]; }
                 else if (d == 2) { mine = n->blocks[i][y][CHUNK_SIZE - 1]; theirs = s.blocks[i][y][0]; }
                 else             { mine = n->blocks[i][y][0];              theirs = s.blocks[i][y][CHUNK_SIZE - 1]; }
-                if (mine != 0 && theirs == 0) { n->dirty[y / MESH_BAND_HEIGHT] = true; }
+                if (blockOccludes(mine) && !blockOccludes(theirs)) { n->dirty[y / MESH_BAND_HEIGHT] = true; }
             }
         }
     }
@@ -175,7 +177,8 @@ bool rebuildOneBand(int pcx, int pcz, int playerY) {
     n = findReady(best->cx, best->cz - 1); nb.negZ = n ? n->blocks : nullptr;
     n = findReady(best->cx, best->cz + 1); nb.posZ = n ? n->blocks : nullptr;
 
-    meshRebuildBand(best->mesh, best->blocks, nb, band);
+    meshRebuildBand(best->mesh, best->blocks, nb,
+                    best->cx * CHUNK_SIZE, best->cz * CHUNK_SIZE, band);
     best->dirty[band] = false;
     return true;
 }
@@ -248,6 +251,7 @@ void worldInit(uint64_t seed) {
     s_jobActive = false;
     s_jobSlot = nullptr;
     chunkGenInit(seed);
+    biomeInit(seed);
 }
 
 void worldPreload(int cx, int cz) {
@@ -299,7 +303,8 @@ bool worldIsSolid(int x, int y, int z) {
     if (y < 0 || y >= CHUNK_HEIGHT) return true;
     Slot* s = findReady(chunkOf(x), chunkOf(z));
     if (!s) return true;
-    return s->blocks[localOf(x)][y][localOf(z)] != 0;
+    // Teia (e futuras plantas) não têm colisão.
+    return blockOccludes(s->blocks[localOf(x)][y][localOf(z)]);
 }
 
 bool worldSetBlock(int x, int y, int z, uint8_t block, bool allowUnloaded) {
@@ -410,4 +415,13 @@ void worldRender(float playerX, float playerY, float playerZ, float camRotY) {
         Slot* s = order[i];
         if (!meshDraw(s->mesh, s->cx * CHUNK_SIZE, s->cz * CHUNK_SIZE, minBand, maxBand)) break;
     }
+
+    // Crossed Mesh depois de todo o terreno: se faltar polígono, somem as teias antes.
+    for (int i = 0; i < count; i++) {
+        Slot* s = order[i];
+        if (!meshDrawCrossed(s->mesh, s->cx * CHUNK_SIZE, s->cz * CHUNK_SIZE, minBand, maxBand)) break;
+    }
+
+    // Restaura o estado dos blocos convencionais (e do que for desenhado depois).
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_BACK | POLY_FOG);
 }

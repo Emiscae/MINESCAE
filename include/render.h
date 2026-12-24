@@ -23,16 +23,34 @@ struct ChunkNeighbors {
     ConstBlockData posZ;
 };
 
+// IDs de blocos com tratamento especial na renderização.
+#define BLOCK_AIR 0
+#define BLOCK_GRASS 2
+#define BLOCK_LEAVES 18
+#define BLOCK_COBWEB 14
+
+// Blocos desenhados como dois planos diagonais (futuramente plantas e flores).
+inline bool blockIsCrossed(uint8_t block) { return block == BLOCK_COBWEB; }
+
+// true se o bloco esconde a face do vizinho que encosta nele.
+inline bool blockOccludes(uint8_t block) { return block != BLOCK_AIR && !blockIsCrossed(block); }
+
 struct ChunkMesh {
-    uint32_t* lists[MESH_BAND_COUNT][MESH_QUADRANTS];
+    uint32_t* lists[MESH_BAND_COUNT][MESH_QUADRANTS];    // Solid Mesh (POLY_CULL_BACK)
+    uint32_t* crossed[MESH_BAND_COUNT][MESH_QUADRANTS];  // Crossed Mesh (POLY_CULL_NONE)
 };
 
 void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]);
 
 void meshFree(ChunkMesh& mesh);
-void meshRebuildBand(ChunkMesh& mesh, ConstBlockData blocks, const ChunkNeighbors& neighbors, int band);
+void meshRebuildBand(ChunkMesh& mesh, ConstBlockData blocks, const ChunkNeighbors& neighbors,
+                     int originX, int originZ, int band);
 
 // Desenha as faixas [minBand, maxBand] do chunk cuja origem no mundo é (originX, 0, originZ).
 // Retorna false se o limite de polígonos/vértices do hardware foi atingido
 // (quem chama deve parar de desenhar chunks nesse frame).
 bool meshDraw(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand);
+
+// Igual a meshDraw, para a Crossed Mesh. Deixa o estado de polígono em CULL_NONE:
+// quem chama deve restaurar o formato depois.
+bool meshDrawCrossed(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand);

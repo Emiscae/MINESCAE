@@ -14,9 +14,11 @@ enum BlockID {
     STONE = 1,
     GRASS = 2,
     DIRT = 3,
-    LOG = 17,    // Madeira do tronco
-    LEAVES = 18, // Folhas
+    LOG = 17,
+    LEAVES = 18,
     SAND = 12,
+    COBBLESTONE = 13,
+    COBWEB,
     WATER = 9,
     OBSIDIAN = 10,
     DIAMONDBLOCK = 11

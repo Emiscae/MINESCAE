@@ -60,6 +60,12 @@ void DisplayListBuilder::normal(u32 packedNormal) {
     maybeFlush();
 }
 
+void DisplayListBuilder::color(u16 rgb15) {
+    pushCommand(FIFO_COLOR);
+    pushParam(rgb15);
+    maybeFlush();
+}
+
 void DisplayListBuilder::texCoordPacked(u32 packedUV) {
     pushCommand(FIFO_TEX_COORD);
     pushParam(packedUV);

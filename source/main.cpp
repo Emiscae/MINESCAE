@@ -20,6 +20,10 @@
 #endif
 
 float moveSpeed = 0.072f;
+
+// Fatores de movimento dentro da teia (os mesmos do Minecraft Java).
+#define COBWEB_HORIZONTAL_FACTOR 0.25f
+#define COBWEB_VERTICAL_FACTOR   0.05f
 ///////
 
 const uint64_t WORLD_SEED = 64315;
@@ -51,6 +55,24 @@ bool collides(float newX, float newY, float newZ) {
             }
         }
     }
+    return false;
+}
+
+// true se alguma parte do corpo do jogador está dentro de uma teia.
+// A margem evita contar um bloco em que o jogador apenas encosta.
+bool touchingCobweb(float x, float y, float z) {
+    const float margin = 0.001f;
+    const int minX = (int)floor(x - 0.3f + margin);
+    const int maxX = (int)floor(x + 0.3f - margin);
+    const int minY = (int)floor(y + margin);
+    const int maxY = (int)floor(y + 1.8f - margin);
+    const int minZ = (int)floor(z - 0.3f + margin);
+    const int maxZ = (int)floor(z + 0.3f - margin);
+
+    for (int xi = minX; xi <= maxX; xi++)
+        for (int yi = minY; yi <= maxY; yi++)
+            for (int zi = minZ; zi <= maxZ; zi++)
+                if (worldGetBlock(xi, yi, zi) == BLOCK_COBWEB) return true;
     return false;
 }
 
@@ -101,8 +123,8 @@ bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
     return false; // Nenhum bloco no alcance
 }
 
-const uint8_t buildableBlocks[] = {1, 2, 3, 7, 10, 11, 12, 17, 18};
-const char* blockNames[] = {"Stone", "Grass", "Dirt", "TNT", "Obsidian", "Diamond Block", "Sand", "Log", "Leaves"};
+const uint8_t buildableBlocks[] = {1, 2, 3, 7, 10, 11, 12, 13, 14, 17, 18};
+const char* blockNames[] = {"Stone", "Grass", "Dirt", "TNT", "Obsidian", "Diamond Block", "Sand", "Cobblestone", "Cobweb", "Log", "Leaves"};
 int currentBlockIndex = 0;
 
 bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY, uint8_t blockType) {
@@ -149,7 +171,8 @@ bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
                                   (pMinY < bMaxY && pMaxY > bMinY) &&
                                   (pMinZ < bMaxZ && pMaxZ > bMinZ);
 
-                if (!intersects && worldSetBlock(lastBlockX, lastBlockY, lastBlockZ, blockType)) {
+                // Teia não tem colisão: pode ser colocada onde o jogador está.
+                if ((blockType == BLOCK_COBWEB || !intersects) && worldSetBlock(lastBlockX, lastBlockY, lastBlockZ, blockType)) {
                     changedBlockX = lastBlockX;
                     changedBlockY = lastBlockY;
                     changedBlockZ = lastBlockZ;
@@ -215,7 +238,7 @@ int main()
     glBindTexture(0, textureID);
 
     glTexImage2D(
-        0, 0, GL_RGB,
+        0, 0, GL_RGBA,
         TEXTURE_SIZE_256, TEXTURE_SIZE_256,
         0, TEXGEN_TEXCOORD, (u8*)texture_bin
     );
@@ -316,6 +339,9 @@ int main()
             isGrounded = false;
         }
 
+        const bool inWeb = touchingCobweb(x, y, z);
+        if (inWeb) velocityY *= COBWEB_VERTICAL_FACTOR;
+
         // Tenta mover no eixo Y
         float newY = y + velocityY;
 
@@ -341,6 +367,9 @@ int main()
             isGrounded = false;
         }
 
+        // A teia não deixa acumular velocidade de queda nem de pulo.
+        if (inWeb) velocityY = 0;
+
         if ((keysD & KEY_R) && breakBlockLookedAt(x, y, z, camRotX, camRotY)) {
             if (multiplayerSyncsBlock(changedBlockX, changedBlockZ))
                 multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
@@ -349,7 +378,7 @@ int main()
             if (multiplayerSyncsBlock(changedBlockX, changedBlockZ))
                 multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
         }
-        if (keysD & KEY_SELECT) currentBlockIndex = (currentBlockIndex + 1) % 7;
+        if (keysD & KEY_SELECT) currentBlockIndex = (currentBlockIndex + 1) % (sizeof(buildableBlocks) / sizeof(buildableBlocks[0]));
 
         // ==========================================
         // 3. MOVIMENTAÇÃO LATERAL (EIXOS X / Z)
@@ -364,12 +393,13 @@ int main()
 
         // Aplica movimento com checagem de colisão deslizante (Separada por eixo)
         if (moveX != 0.0f || moveZ != 0.0f) {
-            float targetX = x + moveX * moveSpeed;
+            const float speed = inWeb ? moveSpeed * COBWEB_HORIZONTAL_FACTOR : moveSpeed;
+            float targetX = x + moveX * speed;
             if (!collides(targetX, y, z)) {
                 x = targetX;
             }
             
-            float targetZ = z + moveZ * moveSpeed;
+            float targetZ = z + moveZ * speed;
             if (!collides(x, y, targetZ)) {
                 z = targetZ;
             }
