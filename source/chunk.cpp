@@ -1,526 +1,525 @@
+// Geração de terreno no estilo Beta 1.7.3: relevo por densidade 3D, superfície por
+// bioma, cavernas e (em populate.cpp) decoração. Tudo dividido em passos pequenos.
 #include "chunk.h"
+#include "terrain.h"
 
-#include <cstdint>
-#include <cmath>
-#include <vector>
-#include <algorithm>
+#include <math.h>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
-enum BlockID {
-    AIR = 0,
-    STONE = 1,
-    GRASS = 2,
-    DIRT = 3,
-    BEDROCK = 4,
-    GRAVEL = 5,
-    CLAY = 6,
-    SNOW = 8,
-    ICE = 15,
-    GLASS = 16,
-    LOG = 17,
-    LEAVES = 18,
-    SPONGE = 19,
-    OAK_PLANKS = 20,
-    CACTUS = 21,
-    IRON_BLOCK = 22,
-    GOLD_BLOCK = 23,
-    WHITE_WOOL = 24,
-    BLACK_WOOL = 25,
-    GRAY_WOOL = 26,
-    RED_WOOL = 27,
-    PINK_WOOL = 28,
-    GREEN_WOOL = 29,
-    LIME_WOOL = 30,
-    BROWN_WOOL = 31,
-    YELLOW_WOOL = 32,
-    BLUE_WOOL = 33,
-    LIGHT_BLUE_WOOL = 34,
-    PURPLE_WOOL = 35,
-    MAGENTA_WOOL = 36,
-    CYAN_WOOL = 37,
-    ORANGE_WOOL = 38,
-    LIGHT_GRAY_WOOL = 39,
-    SAND = 12,
-    COBBLESTONE = 13,
-    COBWEB,
-    WATER = 9,
-    OBSIDIAN = 10,
-    DIAMOND_BLOCK = 11
-};
-
-const int CHUNK_X = 16;
-const int CHUNK_Z = 16;
-const int CHUNK_Y = 128;
-
-class JavaRandom {
-private:
-    uint64_t seed;
-    static const uint64_t multiplier = 0x5DEECE66DL;
-    static const uint64_t addend = 0xBL;
-    static const uint64_t mask = (1ULL << 48) - 1;
-
-public:
-    JavaRandom(uint64_t initial_seed = 0) {
-        setSeed(initial_seed);
-    }
-
-    void setSeed(uint64_t initial_seed) {
-        seed = (initial_seed ^ multiplier) & mask;
-    }
-
-    int next(int bits) {
-        seed = (seed * multiplier + addend) & mask;
-        return static_cast<int>(seed >> (48 - bits));
-    }
-
-    int nextInt(int bound) {
-        if ((bound & -bound) == bound)
-            return static_cast<int>((bound * static_cast<uint64_t>(next(31))) >> 31);
-        
-        int bits, val;
-        do {
-            bits = next(31);
-            val = bits % bound;
-        } while (bits - val + (bound - 1) < 0);
-        return val;
-    }
-
-    double nextDouble() {
-        return ((static_cast<uint64_t>(next(26)) << 27) + next(27)) / static_cast<double>(1ULL << 53);
-    }
-};
-
-class NoiseGeneratorPerlin {
-public:
-    std::vector<int> permutations;
-    double xo, yo, zo;
-
-    NoiseGeneratorPerlin(JavaRandom& rand) {
-        permutations.resize(512);
-        xo = rand.nextDouble() * 256.0;
-        yo = rand.nextDouble() * 256.0;
-        zo = rand.nextDouble() * 256.0;
-
-        for (int i = 0; i < 256; i++) {
-            permutations[i] = i;
-        }
-
-        for (int i = 0; i < 256; i++) {
-            int j = rand.nextInt(256 - i) + i;
-            int temp = permutations[i];
-            permutations[i] = permutations[j];
-            permutations[j] = temp;
-            permutations[i + 256] = permutations[i];
-        }
-    }
-
-    double fade(double t) {
-        return t * t * t * (t * (t * 6 - 15) + 10);
-    }
-
-    double lerp(double t, double a, double b) {
-        return a + t * (b - a);
-    }
-
-    double grad(int hash, double x, double y, double z) {
-        int h = hash & 15;
-        double u = h < 8 ? x : y;
-        double v = h < 4 ? y : (h == 12 || h == 14 ? x : z);
-        return ((h & 1) == 0 ? u : -u) + ((h & 2) == 0 ? v : -v);
-    }
-
-    double generateNoise(double x, double y, double z) {
-        x += xo; y += yo; z += zo;
-        // Reutiliza a parte inteira: evita chamar floor() duas vezes por eixo.
-        const double floorX = std::floor(x);
-        const double floorY = std::floor(y);
-        const double floorZ = std::floor(z);
-        int X = static_cast<int>(floorX) & 255;
-        int Y = static_cast<int>(floorY) & 255;
-        int Z = static_cast<int>(floorZ) & 255;
-
-        x -= floorX; y -= floorY; z -= floorZ;
-        double u = fade(x), v = fade(y), w = fade(z);
-
-        int A = permutations[X] + Y;
-        int AA = permutations[A] + Z;
-        int AB = permutations[A + 1] + Z;
-        int B = permutations[X + 1] + Y;
-        int BA = permutations[B] + Z;
-        int BB = permutations[B + 1] + Z;
-
-        return lerp(w, lerp(v, lerp(u, grad(permutations[AA], x, y, z),
-                                        grad(permutations[BA], x - 1, y, z)),
-                                lerp(u, grad(permutations[AB], x, y - 1, z),
-                                        grad(permutations[BB], x - 1, y - 1, z))),
-                        lerp(v, lerp(u, grad(permutations[AA + 1], x, y, z - 1),
-                                        grad(permutations[BA + 1], x - 1, y, z - 1)),
-                                lerp(u, grad(permutations[AB + 1], x, y - 1, z - 1),
-                                        grad(permutations[BB + 1], x - 1, y - 1, z - 1))));
-    }
-};
-
-class NoiseGeneratorOctaves {
-public:
-    std::vector<NoiseGeneratorPerlin> generatorCollection;
-    int octaves;
-
-public:
-    NoiseGeneratorOctaves(JavaRandom& rand, int octavesCount) {
-        octaves = octavesCount;
-        generatorCollection.reserve(octavesCount);
-        for (int i = 0; i < octavesCount; i++) {
-            generatorCollection.push_back(NoiseGeneratorPerlin(rand));
-        }
-    }
-
-    void generateNoiseOctaves(double* noiseArray, int xOffset, int yOffset, int zOffset, 
-                              int xSize, int ySize, int zSize, 
-                              double xScale, double yScale, double zScale) {
-        
-        for (int i = 0; i < xSize * ySize * zSize; i++) {
-            noiseArray[i] = 0.0;
-        }
-
-        double amplitude = 1.0;
-        double frequency = 1.0;
-
-        for (int o = 0; o < octaves; o++) {
-            double freqX = xScale * frequency;
-            double freqY = yScale * frequency;
-            double freqZ = zScale * frequency;
-
-            int index = 0;
-            for (int x = 0; x < xSize; x++) {
-                double posX = (xOffset + x) * freqX;
-                for (int z = 0; z < zSize; z++) {
-                    double posZ = (zOffset + z) * freqZ;
-                    for (int y = 0; y < ySize; y++) {
-                        double posY = (yOffset + y) * freqY;
-                        
-                        double noise = generatorCollection[o].generateNoise(posX, posY, posZ);
-                        noiseArray[index] += noise * amplitude;
-                        index++;
-                    }
-                }
-            }
-            
-            amplitude /= 2.0;
-            frequency *= 2.0;
-        }
-    }
-}; 
-
-
-
-
-void growTree(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int baseX, int baseZ, int baseY) {
-    int alturaTronco = 5;
-
-    // 1. Gera a copa de folhas
-    for (int y = baseY + alturaTronco - 3; y <= baseY + alturaTronco; y++) {
-        int distDoTopo = y - (baseY + alturaTronco);
-        int raioFolhas = 1 - distDoTopo / 2;
-
-        for (int x = baseX - raioFolhas; x <= baseX + raioFolhas; x++) {
-            for (int z = baseZ - raioFolhas; z <= baseZ + raioFolhas; z++) {
-                if (x >= 0 && x < 16 && z >= 0 && z < 16 && y >= 0 && y < 128) {
-                    if (y < baseY + alturaTronco || (abs(x - baseX) + abs(z - baseZ) <= raioFolhas)) {
-                        if (Chunk[x][y][z] == AIR) {
-                            Chunk[x][y][z] = LEAVES;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Ergue o tronco de madeira
-    for (int y = 0; y < alturaTronco; y++) {
-        if (baseY + y < 128) {
-            Chunk[baseX][baseY + y][baseZ] = LOG;
-        }
-    }
+namespace terrain {
+uint64_t worldSeed = 0;
+NoiseTable treeNoise[8];
 }
 
-
-// ============================================================================
-// Geração em etapas
-// ============================================================================
+using namespace terrain;
 
 namespace {
 
-uint64_t s_seed = 0;
-NoiseGeneratorOctaves* s_noise1 = nullptr;
-NoiseGeneratorOctaves* s_noise2 = nullptr;
-NoiseGeneratorOctaves* s_noise3 = nullptr;
-// Estado do Random logo depois de criar os ruídos. O chunk (0,0) usa isso para
-// sortear a árvore, assim o mundo original continua idêntico.
-JavaRandom* s_legacyRand = nullptr;
+const int SEA_LEVEL = 64;
+const double NOISE_SCALE = 684.412;
 
-enum GenPhase {
-    PHASE_IDLE = 0,
-    PHASE_DENSITY,     // 125 passos: quatro amostras verticais por passo
-    PHASE_INTERP,      // 256 passos: uma celula vertical por passo
-    PHASE_CAVE_SETUP,  // 1 passo
-    PHASE_CAVE,        // N passos: CAVE_ITERS_PER_STEP iterações do túnel por passo
-    PHASE_BIOME,       // 64 passos: quatro colunas z por passo
-    PHASE_TREE         // 1 passo
+NoiseTable s_low[16], s_high[16], s_selector[8];
+NoiseTable s_beach[4], s_depthSurface[4];
+NoiseTable s_scale[10], s_depth[16];
+
+// ---------------------------------------------------------------------------
+// Colunas de densidade (grade 5x5x17 por chunk), com cache
+// ---------------------------------------------------------------------------
+
+struct Column {
+    int32_t cx, cz;
+    int8_t i, k;
+    bool used;
+    int32_t d[17];                        // Q16
 };
 
-const int CAVE_ITERS_PER_STEP = 1;
+const int COLUMN_CACHE = 512;
+Column s_columns[COLUMN_CACHE];
 
-struct GenJob {
-    GenPhase phase;
+inline int columnSlot(int cx, int cz, int i, int k) {
+    const uint32_t h = (uint32_t)(cx * 5 + i) * 73u + (uint32_t)(cz * 5 + k);
+    return (int)(h & (COLUMN_CACHE - 1));
+}
+
+void computeColumn(Column& c) {
+    // O clima é lido em um ponto da própria célula (blocos 1, 4, 7, 10 e 13 do chunk).
+    const Climate climate = biomeClimate(c.cx * 16 + c.i * 3 + 1, c.cz * 16 + c.k * 3 + 1);
+    const int gx = c.cx * 4 + c.i;
+    const int gz = c.cz * 4 + c.k;
+
+    int64_t scaleValue, depthValue;
+    perlinOctaves2D(s_scale, 10, &scaleValue, gx, gz, 1, 1, 1.121, 1.121);
+    perlinOctaves2D(s_depth, 16, &depthValue, gx, gz, 1, 1, 200.0, 200.0);
+
+    // Colunas secas têm relevo mais "achatável"; úmidas e quentes, mais acidentado.
+    double dry = 1.0 - climate.humidity * climate.temperature;
+    dry *= dry;
+    dry *= dry;
+    const double wetness = 1.0 - dry;
+
+    double scale = ((double)scaleValue / NOISE_ONE + 256.0) / 512.0 * wetness;
+    if (scale > 1.0) scale = 1.0;
+
+    double depth = (double)depthValue / NOISE_ONE / 8000.0;
+    if (depth < 0.0) depth = -depth * 0.3;
+    depth = depth * 3.0 - 2.0;
+    if (depth < 0.0) {
+        depth /= 2.0;
+        if (depth < -1.0) depth = -1.0;
+        depth /= 1.4;
+        depth /= 2.0;
+        scale = 0.0;
+    } else {
+        if (depth > 1.0) depth = 1.0;
+        depth /= 8.0;
+    }
+    if (scale < 0.0) scale = 0.0;
+    scale += 0.5;
+    depth = depth * 17.0 / 16.0;
+    const double middle = 17.0 / 2.0 + depth * 4.0;
+
+    int64_t low[17], high[17], selector[17];
+    perlinOctaves3D(s_selector, 8, selector, gx, 0.0, gz, 1, 17, 1,
+                    NOISE_SCALE / 80.0, NOISE_SCALE / 160.0, NOISE_SCALE / 80.0);
+    // O seletor costuma estar fora de 0..1: aí um dos dois ruídos nem precisa ser calculado.
+    bool needLow = false, needHigh = false;
+    for (int y = 0; y < 17; y++) {
+        low[y] = high[y] = 0;
+        if (selector[y] < 10 * (int64_t)NOISE_ONE) needLow = true;
+        if (selector[y] > -10 * (int64_t)NOISE_ONE) needHigh = true;
+    }
+    // As oitavas 0..3 somam no máximo ~0,03 de densidade: ficam de fora.
+    if (needLow)
+        perlinOctaves3D(s_low, 16, low, gx, 0.0, gz, 1, 17, 1, NOISE_SCALE, NOISE_SCALE, NOISE_SCALE, 4);
+    if (needHigh)
+        perlinOctaves3D(s_high, 16, high, gx, 0.0, gz, 1, 17, 1, NOISE_SCALE, NOISE_SCALE, NOISE_SCALE, 4);
+
+    for (int y = 0; y < 17; y++) {
+        double falloff = ((double)y - middle) * 12.0 / scale;
+        if (falloff < 0.0) falloff *= 4.0;
+
+        const double a = (double)low[y] * (1.0 / (512.0 * NOISE_ONE));
+        const double b = (double)high[y] * (1.0 / (512.0 * NOISE_ONE));
+        const double mix = ((double)selector[y] * (1.0 / (10.0 * NOISE_ONE)) + 1.0) / 2.0;
+
+        double density = mix < 0.0 ? a : (mix > 1.0 ? b : a + (b - a) * mix);
+        density -= falloff;
+        if (y > 13) {                                   // fecha o topo do mundo
+            const double t = (double)((float)(y - 13) / 3.0f);
+            density = density * (1.0 - t) - 10.0 * t;
+        }
+        c.d[y] = (int32_t)(density * 65536.0);
+    }
+}
+
+const Column& column(int cx, int cz, int i, int k, bool* computed = nullptr) {
+    Column& c = s_columns[columnSlot(cx, cz, i, k)];
+    const bool hit = c.used && c.cx == cx && c.cz == cz && c.i == i && c.k == k;
+    if (!hit) {
+        c.used = true;
+        c.cx = cx;
+        c.cz = cz;
+        c.i = (int8_t)i;
+        c.k = (int8_t)k;
+        computeColumn(c);
+    }
+    if (computed) *computed = !hit;
+    return c;
+}
+
+// ---------------------------------------------------------------------------
+// Estado do trabalho em andamento
+// ---------------------------------------------------------------------------
+
+enum Phase {
+    PHASE_IDLE = 0, PHASE_CLIMATE, PHASE_COLUMNS, PHASE_FILL, PHASE_SURFACE_NOISE,
+    PHASE_SURFACE, PHASE_CAVES, PHASE_POPULATE
+};
+
+struct Job {
+    Phase phase;
     int chunkX, chunkZ;
-    uint8_t (*blocks)[CHUNK_HEIGHT][CHUNK_SIZE];
+    Blocks blocks;
     int index;
 
-    double density[5][5][17];
+    int32_t density[5][5][17];
+    uint8_t cold[256];                    // temperatura < 0.5 (água vira gelo na superfície)
+    uint8_t biome[256];
 
+    int64_t sand[256], gravel[256], stone[256];
+    JavaRandom rand;
+
+    // Cavernas
+    int64_t mulX, mulZ;
+    int source;                           // qual dos 17x17 chunks vizinhos
+    int caveCount, caveIndex;
     JavaRandom caveRand;
-    double caveX, caveY, caveZ, caveYaw, cavePitch, caveRadiusBase;
-    int caveLength;
-
-    GenJob() : phase(PHASE_IDLE), chunkX(0), chunkZ(0), blocks(nullptr), index(0),
-               caveRand(0), caveX(0), caveY(0), caveZ(0), caveYaw(0), cavePitch(0),
-               caveRadiusBase(0), caveLength(0) {}
 };
 
-GenJob s_job;
+Job s_job;
 
-// ---- Fase 1: densidade ------------------------------------------------------
-void stepDensityColumn(GenJob& j, int x, int z, int yBegin, int yEnd) {
-    const double xScale = 684.412;
-    const double yScale = 684.412;
-    const double zScale = 684.412;
+// ---------------------------------------------------------------------------
+// Relevo
+// ---------------------------------------------------------------------------
 
-    double posX = (j.chunkX * 4 + x) * xScale;
-    double posX_sel = (j.chunkX * 4 + x) * (xScale / 80.0);
-    double posZ = (j.chunkZ * 4 + z) * zScale;
-    double posZ_sel = (j.chunkZ * 4 + z) * (zScale / 80.0);
+// Uma célula 4x8x4 por chamada.
+void fillCell(Job& j, int cx, int cz, int cy) {
+    const int32_t* c00 = j.density[cx][cz];
+    const int32_t* c01 = j.density[cx][cz + 1];
+    const int32_t* c10 = j.density[cx + 1][cz];
+    const int32_t* c11 = j.density[cx + 1][cz + 1];
 
-    for (int y = yBegin; y < yEnd; y++) {
-        double posY = y * yScale;
-        double posY_sel = y * (yScale / 160.0);
+    int32_t v00 = c00[cy], v01 = c01[cy], v10 = c10[cy], v11 = c11[cy];
+    const int32_t s00 = (c00[cy + 1] - v00) / 8, s01 = (c01[cy + 1] - v01) / 8;
+    const int32_t s10 = (c10[cy + 1] - v10) / 8, s11 = (c11[cy + 1] - v11) / 8;
 
-        double noise1 = s_noise1->generatorCollection[0].generateNoise(posX, posY, posZ);
-        double noise2 = s_noise2->generatorCollection[0].generateNoise(posX, posY, posZ);
-        double seletor = (s_noise3->generatorCollection[0].generateNoise(posX_sel, posY_sel, posZ_sel) / 10.0) + 0.5;
-
-        double densidadeBase = 0.0;
-        if (seletor < 0.0) {
-            densidadeBase = noise1;
-        } else if (seletor > 1.0) {
-            densidadeBase = noise2;
-        } else {
-            densidadeBase = noise1 + (noise2 - noise1) * seletor;
+    for (int y = 0; y < 8; y++) {
+        const int by = cy * 8 + y;
+        int32_t a = v00, b = v01;
+        const int32_t da = (v10 - v00) / 4, db = (v11 - v01) / 4;
+        for (int x = 0; x < 4; x++) {
+            const int bx = cx * 4 + x;
+            int32_t value = a;
+            const int32_t dz = (b - a) / 4;
+            for (int z = 0; z < 4; z++) {
+                const int bz = cz * 4 + z;
+                uint8_t block = AIR;
+                if (by < SEA_LEVEL) block = (by >= SEA_LEVEL - 1 && j.cold[bx * 16 + bz]) ? ICE : WATER;
+                if (value > 0) block = STONE;
+                j.blocks[bx][by][bz] = block;
+                value += dz;
+            }
+            a += da;
+            b += db;
         }
-
-        double offsetY = (static_cast<double>(y) - 8.0) * 4.0;
-        densidadeBase -= offsetY;
-
-        j.density[x][z][y] = densidadeBase;
+        v00 += s00; v01 += s01; v10 += s10; v11 += s11;
     }
 }
 
-// ---- Fase 2: interpolação trilinear ----------------------------------------
-void stepInterpolate(GenJob& j, int br_x, int br_z, int br_y) {
-    // Uma celula vertical por passo: no maximo 128 blocos por chamada.
-    {
-        double y000 = j.density[br_x + 0][br_z + 0][br_y + 0];
-        double y001 = j.density[br_x + 0][br_z + 1][br_y + 0];
-        double y100 = j.density[br_x + 1][br_z + 0][br_y + 0];
-        double y101 = j.density[br_x + 1][br_z + 1][br_y + 0];
+// ---------------------------------------------------------------------------
+// Superfície
+// ---------------------------------------------------------------------------
 
-        double y010 = j.density[br_x + 0][br_z + 0][br_y + 1];
-        double y011 = j.density[br_x + 0][br_z + 1][br_y + 1];
-        double y110 = j.density[br_x + 1][br_z + 0][br_y + 1];
-        double y111 = j.density[br_x + 1][br_z + 1][br_y + 1];
+void surfaceColumn(Job& j, int x, int z) {
+    const int n = x * 16 + z;
+    const bool desert = j.biome[n] == BIOME_DESERT;
+    const bool sandy = (double)j.sand[n] / NOISE_ONE + j.rand.nextDouble() * 0.2 > 0.0;
+    const bool gravelly = (double)j.gravel[n] / NOISE_ONE + j.rand.nextDouble() * 0.2 > 3.0;
+    const int depth = (int)((double)j.stone[n] / NOISE_ONE / 3.0 + 3.0 + j.rand.nextDouble() * 0.25);
 
-        double dY00 = (y010 - y000) * 0.125;
-        double dY01 = (y011 - y001) * 0.125;
-        double dY10 = (y110 - y100) * 0.125;
-        double dY11 = (y111 - y101) * 0.125;
+    const uint8_t biomeTop = desert ? SAND : GRASS;
+    const uint8_t biomeFiller = desert ? SAND : DIRT;
+    uint8_t top = biomeTop, filler = biomeFiller;
+    int remaining = -1;
 
-        double vY00 = y000;
-        double vY01 = y001;
-        double vY10 = y100;
-        double vY11 = y101;
+    for (int y = CHUNK_HEIGHT - 1; y >= 0; y--) {
+        uint8_t* block = &j.blocks[x][y][z];
+        if (y <= j.rand.nextInt(5)) { *block = BEDROCK; continue; }
+        if (*block == AIR) { remaining = -1; continue; }
+        if (*block != STONE) continue;
 
-        for (int y = 0; y < 8; y++) {
-            double dX0 = (vY10 - vY00) * 0.25;
-            double dX1 = (vY11 - vY01) * 0.25;
-
-            double vX0 = vY00;
-            double vX1 = vY01;
-
-            for (int x = 0; x < 4; x++) {
-                double dZ = (vX1 - vX0) * 0.25;
-                double densidade = vX0;
-
-                for (int z = 0; z < 4; z++) {
-                    int absX = br_x * 4 + x;
-                    int absY = br_y * 8 + y;
-                    int absZ = br_z * 4 + z;
-
-                    if (densidade * 100.0 > 0.0) {
-                        j.blocks[absX][absY][absZ] = STONE;
-                    } else if (absY <= 63) {
-                        j.blocks[absX][absY][absZ] = WATER;
-                    } else {
-                        j.blocks[absX][absY][absZ] = AIR;
-                    }
-
-                    densidade += dZ;
-                }
-                vX0 += dX0;
-                vX1 += dX1;
+        if (remaining == -1) {
+            if (depth <= 0) {
+                top = AIR;
+                filler = STONE;
+            } else if (y >= SEA_LEVEL - 4 && y <= SEA_LEVEL + 1) {
+                top = biomeTop;
+                filler = biomeFiller;
+                if (gravelly) { top = AIR; filler = GRAVEL; }
+                if (sandy) { top = SAND; filler = SAND; }
             }
-            vY00 += dY00;
-            vY01 += dY01;
-            vY10 += dY10;
-            vY11 += dY11;
+            if (y < SEA_LEVEL && top == AIR) top = WATER;
+            remaining = depth;
+            *block = (y >= SEA_LEVEL - 1) ? top : filler;
+        } else if (remaining > 0) {
+            remaining--;
+            *block = filler;
+            if (remaining == 0 && filler == SAND) {
+                remaining = j.rand.nextInt(4);
+                filler = SANDSTONE;
+            }
         }
-}}
-
-// ---- Fase 3: caverna --------------------------------------------------------
-// Retorna false se este chunk não tem caverna.
-bool caveSetup(GenJob& j) {
-    uint64_t chunkSeed = (s_seed * (j.chunkX * 31237LL + j.chunkZ * 43211LL)) ^ 0xDEADBEEF;
-    j.caveRand.setSeed(chunkSeed);
-
-    if (j.caveRand.nextInt(100) > 75) return false;
-
-    j.caveX = 0.0;
-    j.caveY = static_cast<double>(40 + j.caveRand.nextInt(20));
-    j.caveZ = static_cast<double>(j.caveRand.nextInt(16));
-
-    j.caveLength = 35 + j.caveRand.nextInt(20);
-    j.caveRadiusBase = 1.5 + (j.caveRand.nextDouble() * 1.5);
-
-    j.caveYaw = j.caveRand.nextDouble() * M_PI * 2.0;
-    j.cavePitch = (j.caveRand.nextDouble() - 0.5) * 0.2;
-    return true;
+    }
 }
 
-void caveIteration(GenJob& j, int i) {
-    double& cx = j.caveX;
-    double& cy = j.caveY;
-    double& cz = j.caveZ;
+// ---------------------------------------------------------------------------
+// Cavernas (só esculpem o chunk atual; partem de chunks a até 8 de distância)
+// ---------------------------------------------------------------------------
 
-    cx += cos(j.caveYaw) * cos(j.cavePitch);
-    cy += sin(j.cavePitch);
-    cz += sin(j.caveYaw) * cos(j.cavePitch);
+const float PI_F = 3.1415927f;
 
-    j.caveYaw += (j.caveRand.nextDouble() - 0.5) * 0.5;
-    j.cavePitch = (j.cavePitch * 0.75) + (j.caveRand.nextDouble() - 0.5) * 0.2;
+inline int floorInt(double v) { int i = (int)v; return v < i ? i - 1 : i; }
 
-    double raioAtual = j.caveRadiusBase * (0.8 + sin(i * 0.5) * 0.2);
+void carve(Job& j, double px, double py, double pz, double radiusH, double radiusV) {
+    int x0 = floorInt(px - radiusH) - j.chunkX * 16 - 1, x1 = floorInt(px + radiusH) - j.chunkX * 16 + 1;
+    int y0 = floorInt(py - radiusV) - 1,                 y1 = floorInt(py + radiusV) + 1;
+    int z0 = floorInt(pz - radiusH) - j.chunkZ * 16 - 1, z1 = floorInt(pz + radiusH) - j.chunkZ * 16 + 1;
+    if (x0 < 0) x0 = 0;
+    if (x1 > 16) x1 = 16;
+    if (y0 < 1) y0 = 1;
+    if (y1 > 120) y1 = 120;
+    if (z0 < 0) z0 = 0;
+    if (z1 > 16) z1 = 16;
 
-    int minX = std::max(0, (int)(cx - raioAtual));
-    int maxX = std::min(15, (int)(cx + raioAtual));
-    int minY = std::max(1, (int)(cy - raioAtual));
-    int maxY = std::min(127, (int)(cy + raioAtual));
-    int minZ = std::max(0, (int)(cz - raioAtual));
-    int maxZ = std::min(15, (int)(cz + raioAtual));
+    // Não abre o fundo de lagos e oceanos: basta achar água na casca da região.
+    for (int x = x0; x < x1; x++) {
+        for (int z = z0; z < z1; z++) {
+            for (int y = y1 + 1; y >= y0 - 1; y--) {
+                if (y < 0 || y >= CHUNK_HEIGHT) continue;
+                if (j.blocks[x][y][z] == WATER) return;
+                if (y != y0 - 1 && x != x0 && x != x1 - 1 && z != z0 && z != z1 - 1) y = y0;
+            }
+        }
+    }
 
-    for (int x = minX; x <= maxX; x++) {
-        for (int y = minY; y <= maxY; y++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                double dx = x - cx;
-                double dy = y - cy;
-                double dz = z - cz;
+    const float invH = (float)(1.0 / radiusH), invV = (float)(1.0 / radiusV);
+    const float ox = (float)(j.chunkX * 16 + 0.5 - px);
+    const float oy = (float)(0.5 - py);
+    const float oz = (float)(j.chunkZ * 16 + 0.5 - pz);
 
-                if ((dx * dx + dy * dy + dz * dz) < (raioAtual * raioAtual)) {
-                    if (j.blocks[x][y][z] == STONE || j.blocks[x][y][z] == DIRT) {
-                        j.blocks[x][y][z] = AIR;
-                    }
+    for (int x = x0; x < x1; x++) {
+        const float dx = (x + ox) * invH;
+        for (int z = z0; z < z1; z++) {
+            const float dz = (z + oz) * invH;
+            const float flat = dx * dx + dz * dz;
+            if (flat >= 1.0f) continue;
+            bool sawGrass = false;
+            for (int y = y1 - 1; y >= y0; y--) {
+                const float dy = (y + oy) * invV;
+                if (dy <= -0.7f || flat + dy * dy >= 1.0f) continue;
+                // Como no original, o bloco removido fica um acima do testado.
+                uint8_t* block = &j.blocks[x][y + 1][z];
+                if (*block == GRASS) sawGrass = true;
+                if (*block != STONE && *block != DIRT && *block != GRASS) continue;
+                if (y < 10) {
+                    *block = LAVA;
+                } else {
+                    *block = AIR;
+                    if (sawGrass && j.blocks[x][y][z] == DIRT) j.blocks[x][y][z] = GRASS;
                 }
             }
         }
     }
 }
 
-// ---- Fase 4: grama / terra / areia -----------------------------------------
-void biomeColumns(uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE], int x, int zBegin, int zEnd) {
-        for (int z = zBegin; z < zEnd; z++) {
+void tunnel(Job& j, int64_t seed, double px, double py, double pz, float width, float yaw, float pitch,
+            int step, int length, double squash) {
+    const double midX = j.chunkX * 16 + 8, midZ = j.chunkZ * 16 + 8;
+    float yawDelta = 0.0f, pitchDelta = 0.0f;
+    JavaRandom rand((uint64_t)seed);
 
-            int quantidadeTerra = -1;
+    if (length <= 0) {
+        const int reach = 8 * 16 - 16;
+        length = reach - rand.nextInt(reach / 4);
+    }
+    bool room = false;
+    if (step == -1) { step = length / 2; room = true; }
 
-            for (int y = 127; y >= 0; y--) {
-                uint8_t blocoAtual = Chunk[x][y][z];
+    const int split = rand.nextInt(length / 2) + length / 4;
+    const bool steep = rand.nextInt(6) == 0;
 
-                if (blocoAtual == AIR || blocoAtual == WATER) {
-                    quantidadeTerra = -1;
-                }
-                else if (blocoAtual == STONE) {
-                    if (quantidadeTerra == -1) {
-                        bool expostoAOSuporteReal = (y == 127 || Chunk[x][y + 1][z] == AIR || Chunk[x][y + 1][z] == WATER);
+    for (; step < length; step++) {
+        const double radius = 1.5 + (double)(mcSin((float)step * PI_F / (float)length) * width);
+        const double radiusV = radius * squash;
+        const float c = mcCos(pitch);
+        px += mcCos(yaw) * c;
+        py += mcSin(pitch);
+        pz += mcSin(yaw) * c;
 
-                        if (expostoAOSuporteReal) {
-                            if (y >= 64) {
-                                Chunk[x][y][z] = GRASS;
-                                quantidadeTerra = 3;
-                            } else {
-                                Chunk[x][y][z] = SAND;
-                                quantidadeTerra = 3;
-                            }
-                        }
-                    }
-                    else if (quantidadeTerra > 0) {
-                        quantidadeTerra--;
-                        Chunk[x][y][z] = DIRT;
-                    }
-                }
+        pitch *= steep ? 0.92f : 0.7f;
+        pitch += pitchDelta * 0.1f;
+        yaw += yawDelta * 0.1f;
+        pitchDelta *= 0.9f;
+        yawDelta *= 0.75f;
+        // A ordem das chamadas ao Random importa: uma variável por chamada.
+        float a = rand.nextFloat(), b = rand.nextFloat(), s = rand.nextFloat();
+        pitchDelta += (a - b) * s * 2.0f;
+        a = rand.nextFloat(); b = rand.nextFloat(); s = rand.nextFloat();
+        yawDelta += (a - b) * s * 4.0f;
+
+        if (!room && step == split && width > 1.0f) {
+            for (int side = -1; side <= 1; side += 2) {
+                const int64_t childSeed = rand.nextLong();
+                const float childWidth = rand.nextFloat() * 0.5f + 0.5f;
+                tunnel(j, childSeed, px, py, pz, childWidth, yaw + side * PI_F / 2.0f, pitch / 3.0f,
+                       step, length, 1.0);
             }
+            return;
         }
+        if (!room && rand.nextInt(4) == 0) continue;
+
+        const double dx = px - midX, dz = pz - midZ;
+        const double left = length - step, margin = width + 2.0f + 16.0f;
+        if (dx * dx + dz * dz - left * left > margin * margin) return;   // nunca mais chega aqui
+        const double reach = 16.0 + radius * 2.0;
+        if (px < midX - reach || pz < midZ - reach || px > midX + reach || pz > midZ + reach) continue;
+
+        carve(j, px, py, pz, radius, radiusV);
+        if (room) break;
+    }
 }
 
-// ---- Fase 5: árvore ---------------------------------------------------------
-void placeTree(GenJob& j) {
-    JavaRandom rand(0);
-    if (j.chunkX == 0 && j.chunkZ == 0 && s_legacyRand) {
-        rand = *s_legacyRand;
-    } else {
-        rand.setSeed(s_seed ^ static_cast<uint64_t>(j.chunkX * 341873128712LL + j.chunkZ * 132897987541LL));
+void caveSystem(Job& j, int sourceX, int sourceZ) {
+    JavaRandom& rand = j.caveRand;
+    const double x = sourceX * 16 + rand.nextInt(16);
+    const int yBound = rand.nextInt(120) + 8;
+    const double y = rand.nextInt(yBound);
+    const double z = sourceZ * 16 + rand.nextInt(16);
+
+    int tunnels = 1;
+    if (rand.nextInt(4) == 0) {
+        const int64_t seed = rand.nextLong();
+        const float width = 1.0f + rand.nextFloat() * 6.0f;
+        tunnel(j, seed, x, y, z, width, 0.0f, 0.0f, -1, -1, 0.5);
+        tunnels += rand.nextInt(4);
     }
+    for (int t = 0; t < tunnels; t++) {
+        const float yaw = rand.nextFloat() * PI_F * 2.0f;
+        const float pitch = (rand.nextFloat() - 0.5f) * 2.0f / 8.0f;
+        const float a = rand.nextFloat();
+        const float b = rand.nextFloat();
+        const int64_t seed = rand.nextLong();
+        tunnel(j, seed, x, y, z, a * 2.0f + b, yaw, pitch, 0, 0, 1.0);
+    }
+}
 
-    int xArvore = 2 + rand.nextInt(12);
-    int zArvore = 2 + rand.nextInt(12);
-    int yArvore = -1;
-
-    for (int y = 127; y >= 0; y--) {
-        if (j.blocks[xArvore][y][zArvore] == GRASS) {
-            yArvore = y + 1;
-            break;
+// Um passo: ou avança pelos chunks de origem sem caverna, ou escava um sistema.
+bool caveStep(Job& j) {
+    if (j.caveIndex < j.caveCount) {
+        const int source = j.source - 1;
+        caveSystem(j, j.chunkX - 8 + source / 17, j.chunkZ - 8 + source % 17);
+        j.caveIndex++;
+        return false;
+    }
+    for (int scanned = 0; scanned < 24 && j.source < 17 * 17; scanned++) {
+        const int sx = j.chunkX - 8 + j.source / 17, sz = j.chunkZ - 8 + j.source % 17;
+        j.source++;
+        const uint64_t mixed = (uint64_t)(int64_t)sx * (uint64_t)j.mulX +
+                               (uint64_t)(int64_t)sz * (uint64_t)j.mulZ;
+        j.caveRand.setSeed(mixed ^ worldSeed);
+        int count = j.caveRand.nextInt(40) + 1;
+        count = j.caveRand.nextInt(count) + 1;
+        count = j.caveRand.nextInt(count);
+        if (j.caveRand.nextInt(15) != 0) count = 0;
+        if (count > 0) {
+            j.caveCount = count;
+            j.caveIndex = 0;
+            return false;
         }
     }
+    return j.source >= 17 * 17;
+}
 
-    if (yArvore != -1) {
-        growTree(j.blocks, xArvore, zArvore, yArvore);
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Consultas ao relevo (usadas pela decoração)
+// ---------------------------------------------------------------------------
+
+namespace terrain {
+
+float mcSin(float v) {
+    const int i = (int)(v * 10430.378f) & 65535;
+    return sinf(i * (6.2831853f / 65536.0f));
+}
+
+float mcCos(float v) {
+    const int i = (int)(v * 10430.378f + 16384.0f) & 65535;
+    return sinf(i * (6.2831853f / 65536.0f));
+}
+
+bool prefetchColumn(int chunkX, int chunkZ, int i, int k) {
+    bool computed = false;
+    column(chunkX, chunkZ, i, k, &computed);
+    return computed;
+}
+
+namespace {
+
+// Densidade nos 17 níveis da grade, já interpolada em x/z.
+void blendColumns(int x, int z, int yFirst, int yLast, int64_t out[17]) {
+    const int cx = x >> 4, cz = z >> 4;
+    const int i = (x & 15) >> 2, k = (z & 15) >> 2;
+    const int fx = x & 3, fz = z & 3;
+    const int weight[4] = { (4 - fx) * (4 - fz), (4 - fx) * fz, fx * (4 - fz), fx * fz };
+    for (int y = yFirst; y <= yLast; y++) out[y] = 0;
+    for (int c = 0; c < 4; c++) {
+        if (!weight[c]) continue;
+        const Column& col = column(cx, cz, i + (c >> 1), k + (c & 1));
+        for (int y = yFirst; y <= yLast; y++) out[y] += (int64_t)col.d[y] * weight[c];
     }
 }
 
 } // namespace
 
-void chunkGenInit(uint64_t seed) {
-    delete s_noise1; delete s_noise2; delete s_noise3; delete s_legacyRand;
+bool solidAt(int x, int y, int z) {
+    if (y < 0 || y >= CHUNK_HEIGHT) return false;
+    const int cy = y >> 3, f = y & 7;
+    int64_t d[17];
+    blendColumns(x, z, cy, cy + 1, d);
+    return d[cy] * (8 - f) + d[cy + 1] * f > 0;
+}
 
-    s_seed = seed;
+int surfaceHeight(int x, int z) {
+    int64_t d[17];
+    blendColumns(x, z, 0, 16, d);
+    for (int cy = 15; cy >= 0; cy--) {
+        if (d[cy] <= 0 && d[cy + 1] <= 0) continue;
+        for (int f = 7; f >= 0; f--)
+            if (d[cy] * (8 - f) + d[cy + 1] * f > 0) return cy * 8 + f;
+    }
+    return 0;
+}
+
+bool sandyShore(int x, int z) {
+    // A areia usa o ruído 3D com o z do mundo no eixo y; repetimos a coluna inteira
+    // do chunk para reproduzir a peculiaridade do original.
+    int64_t line[16], gravel;
+    perlinOctaves3D(s_beach, 4, line, x, (z >> 4) * 16, 0.0, 1, 16, 1, 1.0 / 32.0, 1.0 / 32.0, 1.0);
+    perlinOctaves2D(s_beach, 4, &gravel, x, z, 1, 1, 1.0 / 32.0, 1.0 / 32.0);
+    // +0.1 = média do sorteio de 0..0.2 que o original soma em cada coluna.
+    return line[z & 15] > -(NOISE_ONE / 10) || gravel > 29 * (NOISE_ONE / 10);
+}
+
+} // namespace terrain
+
+// ---------------------------------------------------------------------------
+// API pública
+// ---------------------------------------------------------------------------
+
+namespace {
+
+template <int N>
+void initNoise(NoiseTable (&t)[N], JavaRandom& rand) {
+    for (int i = 0; i < N; i++) t[i].init(rand);
+}
+
+} // namespace
+
+void chunkGenInit(uint64_t seed) {
+    worldSeed = seed;
+    biomeInit(seed);
+
+    // A ordem de criação precisa ser exatamente esta.
     JavaRandom rand(seed);
-    s_noise1 = new NoiseGeneratorOctaves(rand, 16);
-    s_noise2 = new NoiseGeneratorOctaves(rand, 16);
-    s_noise3 = new NoiseGeneratorOctaves(rand, 8);
-    s_legacyRand = new JavaRandom(rand);
+    initNoise(s_low, rand);
+    initNoise(s_high, rand);
+    initNoise(s_selector, rand);
+    initNoise(s_beach, rand);
+    initNoise(s_depthSurface, rand);
+    initNoise(s_scale, rand);
+    initNoise(s_depth, rand);
+    initNoise(treeNoise, rand);
+
+    for (int i = 0; i < COLUMN_CACHE; i++) s_columns[i].used = false;
+
+    JavaRandom caveSeed(seed);
+    s_job.mulX = caveSeed.nextLong() / 2 * 2 + 1;
+    s_job.mulZ = caveSeed.nextLong() / 2 * 2 + 1;
     s_job.phase = PHASE_IDLE;
 }
 
 void chunkGenBegin(int chunkX, int chunkZ, uint8_t blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]) {
-    s_job.phase = PHASE_DENSITY;
+    s_job.phase = PHASE_CLIMATE;
     s_job.chunkX = chunkX;
     s_job.chunkZ = chunkZ;
     s_job.blocks = blocks;
@@ -528,49 +527,74 @@ void chunkGenBegin(int chunkX, int chunkZ, uint8_t blocks[CHUNK_SIZE][CHUNK_HEIG
 }
 
 bool chunkGenStep() {
-    GenJob& j = s_job;
+    Job& j = s_job;
 
     switch (j.phase) {
-        case PHASE_DENSITY: {
-            const int column = j.index / 5;
-            const int slice = j.index % 5;
-            const int yBegin = slice * 4;
-            const int yEnd = (yBegin + 4 > 17) ? 17 : yBegin + 4;
-            stepDensityColumn(j, column / 5, column % 5, yBegin, yEnd);
-            if (++j.index >= 125) { j.phase = PHASE_INTERP; j.index = 0; }
+        case PHASE_CLIMATE: {                         // 32 passos de 8 colunas
+            for (int n = j.index * 8; n < j.index * 8 + 8; n++) {
+                const int x = j.chunkX * 16 + n / 16, z = j.chunkZ * 16 + n % 16;
+                const Climate c = biomeClimate(x, z);
+                biomeRemember(x, z, c);
+                j.cold[n] = c.temperature < 0.5;
+                j.biome[n] = biomeFromClimate(c);
+            }
+            if (++j.index >= 32) { j.phase = PHASE_COLUMNS; j.index = 0; }
             return false;
         }
 
-        case PHASE_INTERP: {
-            const int cell = j.index / 16;
-            const int yCell = j.index % 16;
-            stepInterpolate(j, cell / 4, cell % 4, yCell);
-            if (++j.index >= 256) { j.phase = PHASE_CAVE_SETUP; j.index = 0; }
+        case PHASE_COLUMNS: {                         // 25 colunas
+            const int i = j.index / 5, k = j.index % 5;
+            const Column& c = column(j.chunkX, j.chunkZ, i, k);
+            for (int y = 0; y < 17; y++) j.density[i][k][y] = c.d[y];
+            if (++j.index >= 25) { j.phase = PHASE_FILL; j.index = 0; }
             return false;
         }
 
-        case PHASE_CAVE_SETUP:
-            if (caveSetup(j)) { j.phase = PHASE_CAVE; j.index = 0; }
-            else              { j.phase = PHASE_BIOME; j.index = 0; }
-            return false;
-
-        case PHASE_CAVE: {
-            int end = std::min(j.index + CAVE_ITERS_PER_STEP, j.caveLength);
-            for (; j.index < end; j.index++) caveIteration(j, j.index);
-            if (j.index >= j.caveLength) { j.phase = PHASE_BIOME; j.index = 0; }
+        case PHASE_FILL: {                            // 64 passos de 4 células
+            for (int n = 0; n < 4; n++, j.index++)
+                fillCell(j, (j.index / 16) / 4, (j.index / 16) % 4, j.index % 16);
+            if (j.index >= 256) { j.phase = PHASE_SURFACE_NOISE; j.index = 0; }
             return false;
         }
 
-        case PHASE_BIOME: {
-            const int x = j.index / 4;
-            const int zBegin = (j.index % 4) * 4;
-            biomeColumns(j.blocks, x, zBegin, zBegin + 4);
-            if (++j.index >= 64) { j.phase = PHASE_TREE; j.index = 0; }
+        case PHASE_SURFACE_NOISE: {
+            const double bx = j.chunkX * 16, bz = j.chunkZ * 16;
+            const double s = 1.0 / 32.0;
+            if (j.index == 0) {
+                perlinOctaves3D(s_beach, 4, j.sand, bx, bz, 0.0, 16, 16, 1, s, s, 1.0);
+            } else if (j.index == 1) {
+                perlinOctaves2D(s_beach, 4, j.gravel, bx, bz, 16, 16, s, s);
+            } else {
+                perlinOctaves3D(s_depthSurface, 4, j.stone, bx, bz, 0.0, 16, 16, 1, s * 2, s * 2, s * 2);
+                j.rand.setSeed((uint64_t)(int64_t)j.chunkX * 341873128712ULL +
+                               (uint64_t)(int64_t)j.chunkZ * 132897987541ULL);
+                j.phase = PHASE_SURFACE;
+                j.index = 0;
+                return false;
+            }
+            j.index++;
             return false;
         }
 
-        case PHASE_TREE:
-            placeTree(j);
+        case PHASE_SURFACE: {                         // 32 passos de 8 colunas
+            for (int n = 0; n < 8; n++, j.index++) surfaceColumn(j, j.index / 16, j.index % 16);
+            if (j.index >= 256) {
+                j.phase = PHASE_CAVES;
+                j.source = 0;
+                j.caveCount = j.caveIndex = 0;
+            }
+            return false;
+        }
+
+        case PHASE_CAVES:
+            if (caveStep(j)) {
+                populateBegin(j.chunkX, j.chunkZ, j.blocks);
+                j.phase = PHASE_POPULATE;
+            }
+            return false;
+
+        case PHASE_POPULATE:
+            if (!populateStep()) return false;
             j.phase = PHASE_IDLE;
             return true;
 

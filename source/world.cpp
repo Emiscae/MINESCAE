@@ -21,6 +21,7 @@ struct Slot {
     bool meshed;                       // dentro do raio de malha
     bool dirty[MESH_BAND_COUNT];       // faixas que precisam ser remontadas
     ChunkMesh mesh;
+    OpenMask openMask;
     uint8_t blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE];
 };
 
@@ -129,6 +130,26 @@ void notifyNeighbors(const Slot& s) {
     }
 }
 
+// Só as faixas perto da altura do jogador ocupam memória: cavernas muito acima ou
+// abaixo dele não têm malha. A folga evita remontar a cada pulo.
+inline bool bandWanted(int band, int playerY) {
+    const int lo = (playerY - 16) / MESH_BAND_HEIGHT, hi = (playerY + 16) / MESH_BAND_HEIGHT;
+    return band >= lo - 1 && band <= hi + 1;
+}
+
+// Libera as faixas que ficaram longe; elas voltam a ser montadas se o jogador se aproximar.
+void trimBands(int playerY) {
+    for (int i = 0; i < SLOT_COUNT; i++) {
+        Slot& s = s_slots[i];
+        if (s.state != SLOT_READY || !s.meshed) continue;
+        for (int b = 0; b < MESH_BAND_COUNT; b++) {
+            if (bandWanted(b, playerY) || s.dirty[b]) continue;
+            meshFreeBand(s.mesh, b);
+            s.dirty[b] = true;
+        }
+    }
+}
+
 void updateMembership(int pcx, int pcz) {
     for (int i = 0; i < SLOT_COUNT; i++) {
         Slot& s = s_slots[i];
@@ -146,6 +167,27 @@ void updateMembership(int pcx, int pcz) {
 
 // Remonta UMA faixa, priorizando o chunk mais perto do jogador e a faixa mais
 // perto da altura dele. Retorna false se não havia nada para remontar.
+// Debaixo da terra, as paredes de caverna passam a fazer parte da malha.
+bool s_underground = false;
+int s_outsideFrames = 0;
+
+void updateUnderground(int x, int y, int z) {
+    Slot* s = findReady(chunkOf(x), chunkOf(z));
+    if (!s || y < 0 || y >= CHUNK_HEIGHT) return;
+    const bool open = (s->openMask.open[localOf(x)][y] >> localOf(z)) & 1;
+    bool change = false;
+    if (!open) {
+        s_outsideFrames = 0;
+        change = !s_underground;
+    } else if (s_underground && ++s_outsideFrames > 90) {      // evita alternar na entrada
+        change = true;
+    }
+    if (!change) return;
+    s_underground = !s_underground;
+    for (int i = 0; i < SLOT_COUNT; i++)
+        if (s_slots[i].state == SLOT_READY && s_slots[i].meshed) markAllDirty(s_slots[i]);
+}
+
 bool rebuildOneBand(int pcx, int pcz, int playerY) {
     Slot* best = nullptr;
     int bestDist = 0x7fffffff;
@@ -154,7 +196,7 @@ bool rebuildOneBand(int pcx, int pcz, int playerY) {
         if (s.state != SLOT_READY || !s.meshed) continue;
 
         bool any = false;
-        for (int b = 0; b < MESH_BAND_COUNT; b++) any = any || s.dirty[b];
+        for (int b = 0; b < MESH_BAND_COUNT; b++) any = any || (s.dirty[b] && bandWanted(b, playerY));
         if (!any) continue;
 
         int dx = s.cx - pcx, dz = s.cz - pcz;
@@ -165,7 +207,7 @@ bool rebuildOneBand(int pcx, int pcz, int playerY) {
 
     int band = -1, bandDist = 0x7fffffff;
     for (int b = 0; b < MESH_BAND_COUNT; b++) {
-        if (!best->dirty[b]) continue;
+        if (!best->dirty[b] || !bandWanted(b, playerY)) continue;
         int d = absInt(b * MESH_BAND_HEIGHT + MESH_BAND_HEIGHT / 2 - playerY);
         if (d < bandDist) { bandDist = d; band = b; }
     }
@@ -176,6 +218,13 @@ bool rebuildOneBand(int pcx, int pcz, int playerY) {
     n = findReady(best->cx + 1, best->cz); nb.posX = n ? n->blocks : nullptr;
     n = findReady(best->cx, best->cz - 1); nb.negZ = n ? n->blocks : nullptr;
     n = findReady(best->cx, best->cz + 1); nb.posZ = n ? n->blocks : nullptr;
+
+    static const int dirs[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
+    nb.own = s_underground ? nullptr : &best->openMask;
+    for (int d = 0; d < 4; d++) {
+        n = findReady(best->cx + dirs[d][0], best->cz + dirs[d][1]);
+        nb.side[d] = n ? &n->openMask : nullptr;
+    }
 
     meshRebuildBand(best->mesh, best->blocks, nb,
                     best->cx * CHUNK_SIZE, best->cz * CHUNK_SIZE, band);
@@ -210,6 +259,7 @@ void abortJob() {
 void finishJob() {
     Slot& s = *s_jobSlot;
     applyEdits(s);
+    meshComputeOpen(s.blocks, s.openMask);
     s.state = SLOT_READY;
     s.meshed = false;
     s_jobSlot = nullptr;
@@ -250,6 +300,7 @@ void worldInit(uint64_t seed) {
     s_editNext = 0;
     s_jobActive = false;
     s_jobSlot = nullptr;
+    s_underground = false;
     chunkGenInit(seed);
     biomeInit(seed);
 }
@@ -267,6 +318,8 @@ void worldUpdate(float playerX, float playerY, float playerZ) {
     int pcz = playerChunk(playerZ);
 
     updateMembership(pcx, pcz);
+    trimBands((int)playerY);
+    updateUnderground((int)floorf(playerX), (int)(playerY + 1.62f), (int)floorf(playerZ));
 
     if (s_jobActive && !inWindow(s_jobSlot->cx - pcx, s_jobSlot->cz - pcz)) abortJob();
 
@@ -280,13 +333,17 @@ void worldUpdate(float playerX, float playerY, float playerZ) {
     }
 
     int jdist = cheb(s_jobSlot->cx - pcx, s_jobSlot->cz - pcz);
-    int steps = (jdist <= 1) ? WORLD_GEN_STEPS_URGENT : WORLD_GEN_STEPS_NORMAL;
-    for (int i = 0; i < steps; i++) {
+    // Os passos têm custos diferentes, então o limite por frame é de tempo, não de quantidade.
+    const uint32_t budget = (uint32_t)(BUS_CLOCK / 1000) *
+                            ((jdist <= 1) ? WORLD_GEN_MS_URGENT : WORLD_GEN_MS_NORMAL);
+    cpuStartTiming(0);
+    do {
         if (chunkGenStep()) {
             finishJob();
             break;
         }
-    }
+    } while (cpuGetTiming() < budget);
+    cpuEndTiming();
 }
 
 uint8_t worldGetBlock(int x, int y, int z) {
@@ -307,11 +364,7 @@ bool worldIsSolid(int x, int y, int z) {
 
     uint8_t block = s->blocks[localOf(x)][y][localOf(z)];
 
-    // Blocos sem colisão física.
-    if (block == BLOCK_AIR || block == BLOCK_COBWEB)
-        return false;
-
-    return true;
+    return !blockIsPassable(block);
 }
 
 bool worldSetBlock(int x, int y, int z, uint8_t block, bool allowUnloaded) {
@@ -326,10 +379,34 @@ bool worldSetBlock(int x, int y, int z, uint8_t block, bool allowUnloaded) {
         return true;
     }
 
+    const uint8_t previous = s->blocks[lx][y][lz];
     s->blocks[lx][y][lz] = block;
     recordEdit(x, y, z, block);
 
     if (s->meshed) markBandsAround(*s, y);
+
+    if (blockOccludes(previous) != blockOccludes(block)) {
+        // Abrir ou fechar um buraco muda o que se vê de fora: remonta as faixas afetadas.
+        static OpenMask old;
+        old = s->openMask;
+        meshComputeOpen(s->blocks, s->openMask);
+        if (s->meshed)
+            for (int ay = 0; ay < CHUNK_HEIGHT; ay++)
+                for (int ax = 0; ax < CHUNK_SIZE; ax++)
+                    if (old.open[ax][ay] != s->openMask.open[ax][ay]) s->dirty[ay / MESH_BAND_HEIGHT] = true;
+    }
+
+    if (block == AIR && y + 1 < CHUNK_HEIGHT) {
+        // Quebrou o apoio: plantas, neve, tochas etc. caem junto; porta sai inteira.
+        const uint8_t above = s->blocks[lx][y + 1][lz];
+        const bool doorBottom = previous == WOOD_DOOR || previous == IRON_DOOR;
+        if (blockIsPlant(above) || blockIsAttachment(above) || above == SNOW_LAYER ||
+            (doorBottom && above == previous + 1))
+            worldSetBlock(x, y + 1, z, AIR);
+        if ((previous == WOOD_DOOR_TOP || previous == IRON_DOOR_TOP) && y > 0 &&
+            s->blocks[lx][y - 1][lz] == previous - 1)
+            worldSetBlock(x, y - 1, z, AIR);
+    }
 
     // Bloco na borda: a face do bloco vizinho (no outro chunk) também muda.
     Slot* n;
@@ -359,32 +436,22 @@ bool worldGenerating() {
 
 namespace {
 
-// O chunk (círculo de raio ~11.4 em torno do centro) toca o campo de visão?
-// d = vetor olho -> centro do chunk; f = direção horizontal da câmera.
-bool chunkInView(float dx, float dz, float fx, float fz) {
-    const float r = 11.4f;
-    const float k = 1.15f;                       // tan(~49°): FOV horizontal ~87° + folga
-    const float invS = 0.6563f;                  // 1 / sqrt(1 + k*k)
-
-    float dist2 = dx * dx + dz * dz;
-    const float nearR = r + 8.0f;                // perto o bastante: sempre desenha (olhando para baixo, etc.)
-    if (dist2 <= nearR * nearR) return true;
-
-    float a = dx * fx + dz * fz;                 // distância ao longo da direção da câmera
-    float l = fabsf(-dx * fz + dz * fx);         // distância lateral
-    if (l <= k * a) return true;                 // centro dentro do cone
-
-    float t = (a + k * l) * invS;
-    float distCone = (t < 0.0f) ? sqrtf(dist2) : (l - k * a) * invS;
-    return distCone <= r;
-}
-
 } // namespace
 
-void worldRender(float playerX, float playerY, float playerZ, float camRotY) {
-    const float rad = camRotY * (3.14159265f / 180.0f);
-    const float fx = sinf(rad);
-    const float fz = -cosf(rad);
+void worldRender(float playerX, float playerY, float playerZ, float camRotX, float camRotY) {
+    const float radX = camRotX * (3.14159265f / 180.0f);
+    const float radY = camRotY * (3.14159265f / 180.0f);
+    const float sx = sinf(radX), cx = cosf(radX), sy = sinf(radY), cy = cosf(radY);
+    const float fx = sy * cx, fy = -sx, fz = -cy * cx;
+
+    ViewCone view;
+    view.fx = (int)(fx * 4096); view.fy = (int)(fy * 4096); view.fz = (int)(fz * 4096);
+    view.rx = (int)(cy * 4096); view.rz = (int)(sy * 4096);
+    view.ux = (int)(sy * sx * 4096); view.uy = (int)(cx * 4096); view.uz = (int)(-cy * sx * 4096);
+    // A câmera fica 1 bloco atrás dos olhos (gluLookAt no main).
+    view.eyeX = (int)((playerX - fx) * 16);
+    view.eyeY = (int)((playerY + 1.62f - fy) * 16);
+    view.eyeZ = (int)((playerZ - fz) * 16);
 
     // Candidatos visíveis, ordenados do mais perto para o mais longe: se o limite
     // de polígonos estourar, o que fica de fora é o que está mais longe.
@@ -398,7 +465,6 @@ void worldRender(float playerX, float playerY, float playerZ, float camRotY) {
 
         float dx = s.cx * CHUNK_SIZE + CHUNK_SIZE * 0.5f - playerX;
         float dz = s.cz * CHUNK_SIZE + CHUNK_SIZE * 0.5f - playerZ;
-        if (!chunkInView(dx, dz, fx, fz)) continue;
 
         float dist = dx * dx + dz * dz;
         int j = count++;
@@ -420,13 +486,13 @@ void worldRender(float playerX, float playerY, float playerZ, float camRotY) {
 
     for (int i = 0; i < count; i++) {
         Slot* s = order[i];
-        if (!meshDraw(s->mesh, s->cx * CHUNK_SIZE, s->cz * CHUNK_SIZE, minBand, maxBand)) break;
+        if (!meshDraw(s->mesh, s->cx * CHUNK_SIZE, s->cz * CHUNK_SIZE, minBand, maxBand, view)) break;
     }
 
     // Crossed Mesh depois de todo o terreno: se faltar polígono, somem as teias antes.
     for (int i = 0; i < count; i++) {
         Slot* s = order[i];
-        if (!meshDrawCrossed(s->mesh, s->cx * CHUNK_SIZE, s->cz * CHUNK_SIZE, minBand, maxBand)) break;
+        if (!meshDrawCrossed(s->mesh, s->cx * CHUNK_SIZE, s->cz * CHUNK_SIZE, minBand, maxBand, view)) break;
     }
 
     // Restaura o estado dos blocos convencionais (e do que for desenhado depois).

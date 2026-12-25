@@ -19,13 +19,12 @@
 #define WORLD_MESH_RADIUS 1
 #endif
 
-// Passos de geração por frame. As fases mais pesadas foram subdivididas para reduzir
-// picos de CPU; aumente estes valores gradualmente se os chunks demorarem a acompanhar.
-#ifndef WORLD_GEN_STEPS_NORMAL
-#define WORLD_GEN_STEPS_NORMAL 4
+// Tempo máximo de geração por frame, em milissegundos. Um frame tem ~16 ms.
+#ifndef WORLD_GEN_MS_NORMAL
+#define WORLD_GEN_MS_NORMAL 4
 #endif
-#ifndef WORLD_GEN_STEPS_URGENT
-#define WORLD_GEN_STEPS_URGENT 8
+#ifndef WORLD_GEN_MS_URGENT
+#define WORLD_GEN_MS_URGENT 7
 #endif
 
 static_assert(WORLD_MESH_RADIUS < WORLD_LOAD_RADIUS, "WORLD_MESH_RADIUS deve ser menor que WORLD_LOAD_RADIUS");
@@ -40,7 +39,7 @@ void worldPreload(int cx, int cz);
 void worldUpdate(float playerX, float playerY, float playerZ);
 
 // Desenha os chunks visíveis. A textura já precisa estar bindada.
-void worldRender(float playerX, float playerY, float playerZ, float camRotY);
+void worldRender(float playerX, float playerY, float playerZ, float camRotX, float camRotY);
 
 // ---------------------------------------------------------------------------
 // Acesso a blocos em coordenadas de mundo (x e z podem ser negativos)

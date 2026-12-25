@@ -7,6 +7,7 @@
 #include "texture_bin.h"
 #include "render.h"
 #include "world.h"
+#include "biome.h"
 #include "multiplayer.h"
 #include "gui.h"
 
@@ -125,8 +126,9 @@ bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
     return false; // Nenhum bloco no alcance
 }
 
-const uint8_t buildableBlocks[] = {1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39};
-const char* blockNames[] = {"Stone", "Grass", "Dirt", "Bedrock", "Gravel", "Clay", "TNT", "Snow", "Obsidian", "Block of Diamond", "Sand", "Cobblestone", "Cobweb", "Ice", "Glass", "Log", "Leaves", "Sponge", "Oak Planks", "Cactus", "Block of Iron", "Block of Gold", "White Wool", "Black Wool", "Gray Wool", "Red Wool", "Pink Wool", "Green Wool", "Lime Wool", "Brown Wool", "Yellow Wool", "Blue Wool", "Light Blue Wool", "Purple Wool", "Magenta Wool", "Cyan Wool", "Orange Wool", "Light Gray Wool"};
+const uint8_t buildableBlocks[] = {1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, SANDSTONE, LAVA, COAL_ORE, IRON_ORE, GOLD_ORE, DIAMOND_ORE, REDSTONE_ORE, LAPIS_ORE, BIRCH_LOG, BIRCH_LEAVES, SPRUCE_LOG, SPRUCE_LEAVES, TALL_GRASS, DEAD_BUSH, DANDELION, ROSE, BROWN_MUSHROOM, RED_MUSHROOM, SUGAR_CANE, PUMPKIN, SNOW_LAYER, FERN, BRICKS, MOSSY_COBBLE, BOOKSHELF, CRAFTING_TABLE, FURNACE, FURNACE_LIT, DISPENSER, CHEST, NOTE_BLOCK, JUKEBOX, SPAWNER, NETHERRACK, SOUL_SAND, GLOWSTONE, JACK_O_LANTERN, LAPIS_BLOCK, DOUBLE_SLAB, PISTON, STICKY_PISTON, STONE_SLAB, FARMLAND, CAKE, BED, TORCH, REDSTONE_TORCH, LEVER, LADDER, WOOD_DOOR, IRON_DOOR, TRAPDOOR, RAIL, POWERED_RAIL, DETECTOR_RAIL, REPEATER, REDSTONE_WIRE, OAK_SAPLING, SPRUCE_SAPLING, BIRCH_SAPLING, WHEAT};
+const char* blockNames[] = {"Stone", "Grass", "Dirt", "Bedrock", "Gravel", "Clay", "TNT", "Snow", "Obsidian", "Block of Diamond", "Sand", "Cobblestone", "Cobweb", "Ice", "Glass", "Log", "Leaves", "Sponge", "Oak Planks", "Cactus", "Block of Iron", "Block of Gold", "White Wool", "Black Wool", "Gray Wool", "Red Wool", "Pink Wool", "Green Wool", "Lime Wool", "Brown Wool", "Yellow Wool", "Blue Wool", "Light Blue Wool", "Purple Wool", "Magenta Wool", "Cyan Wool", "Orange Wool", "Light Gray Wool", "Sandstone", "Lava", "Coal Ore", "Iron Ore", "Gold Ore", "Diamond Ore", "Redstone Ore", "Lapis Ore", "Birch Log", "Birch Leaves", "Spruce Log", "Spruce Leaves", "Tall Grass", "Dead Bush", "Dandelion", "Rose", "Brown Mushroom", "Red Mushroom", "Sugar Cane", "Pumpkin", "Snow Layer", "Fern", "Bricks", "Mossy Cobble", "Bookshelf", "Crafting Table", "Furnace", "Furnace Lit", "Dispenser", "Chest", "Note Block", "Jukebox", "Spawner", "Netherrack", "Soul Sand", "Glowstone", "Jack O Lantern", "Lapis Block", "Double Slab", "Piston", "Sticky Piston", "Stone Slab", "Farmland", "Cake", "Bed", "Torch", "Redstone Torch", "Lever", "Ladder", "Wood Door", "Iron Door", "Trapdoor", "Rail", "Powered Rail", "Detector Rail", "Repeater", "Redstone Wire", "Oak Sapling", "Spruce Sapling", "Birch Sapling", "Wheat"};
+static_assert(sizeof(buildableBlocks) / sizeof(buildableBlocks[0]) == sizeof(blockNames) / sizeof(blockNames[0]), "nomes e blocos");
 int currentBlockIndex = 0;
 
 bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY, uint8_t blockType) {
@@ -173,8 +175,11 @@ bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
                                   (pMinY < bMaxY && pMaxY > bMinY) &&
                                   (pMinZ < bMaxZ && pMaxZ > bMinZ);
 
-                // Teia não tem colisão: pode ser colocada onde o jogador está.
-                if ((blockType == BLOCK_COBWEB || !intersects) && worldSetBlock(lastBlockX, lastBlockY, lastBlockZ, blockType)) {
+                // Blocos sem colisão podem ser colocados onde o jogador está.
+                const bool door = blockType == WOOD_DOOR || blockType == IRON_DOOR;
+                if (door && worldGetBlock(lastBlockX, lastBlockY + 1, lastBlockZ) != AIR) return false;
+                if ((blockIsPassable(blockType) || !intersects) && worldSetBlock(lastBlockX, lastBlockY, lastBlockZ, blockType)) {
+                    if (door) worldSetBlock(lastBlockX, lastBlockY + 1, lastBlockZ, blockType + 1);
                     changedBlockX = lastBlockX;
                     changedBlockY = lastBlockY;
                     changedBlockZ = lastBlockZ;
@@ -239,9 +244,12 @@ void initBottomScreen() {
     );
 }
 
+static volatile uint32_t s_vblanks = 0;
+static void countVBlank() { s_vblanks = s_vblanks + 1; }
+
 int main()
 {
-    float y = 66.0f, z = 5.0f, x = 4.0f;
+    float y = 66.0f, z = 5.5f, x = 4.5f;
     float sensitivity = 3.0f;
     float camRotX = 0, camRotY = 0;
     float velocityY = 0.0f;
@@ -342,6 +350,16 @@ int main()
         }
     }
 
+    // O relevo agora varia: nasce em cima do bloco sólido mais alto da coluna.
+    for (int top = CHUNK_HEIGHT - 2; top > 0; top--) {
+        if (worldIsSolid((int)floorf(x), top, (int)floorf(z))) { y = top + 1; break; }
+    }
+
+    irqSet(IRQ_VBLANK, countVBlank);
+    irqEnable(IRQ_VBLANK);
+    uint32_t lastVBlank = s_vblanks;
+    int frames = 0;
+
     while (pmMainLoop())
     {
         // ==========================================
@@ -415,7 +433,11 @@ int main()
             if (multiplayerSyncsBlock(changedBlockX, changedBlockZ))
                 multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
         }
-        if (keysD & KEY_SELECT) currentBlockIndex = (currentBlockIndex + 1) % (sizeof(buildableBlocks) / sizeof(buildableBlocks[0]));
+        // SELECT troca de bloco; segurando, avança sozinho.
+        static int selectFrames = 0;
+        selectFrames = (keys & KEY_SELECT) ? selectFrames + 1 : 0;
+        if ((keysD & KEY_SELECT) || (selectFrames > 30 && selectFrames % 6 == 0))
+            currentBlockIndex = (currentBlockIndex + 1) % (sizeof(buildableBlocks) / sizeof(buildableBlocks[0]));
 
         // ==========================================
         // 3. MOVIMENTAÇÃO LATERAL (EIXOS X / Z)
@@ -474,7 +496,7 @@ int main()
         // 5. RENDER E SINCRONISMO
         // ==========================================
         glBindTexture(0, textureID);
-        worldRender(x, y, z, camRotY);
+        worldRender(x, y, z, camRotX, camRotY);
         multiplayerRenderPlayers();
 
         drawCrosshair();
@@ -483,12 +505,20 @@ int main()
         glFlush(0);
         swiWaitForVBlank();
 
-        // Debug
+        // Debug: escrever no console custa tempo, então só 4 vezes por segundo ou menos.
+        if (++frames < 15) continue;
+        const uint32_t elapsed = s_vblanks - lastVBlank;
+        const int fps = elapsed ? (int)(60 * frames / elapsed) : 60;
+        lastVBlank = s_vblanks;
+        frames = 0;
+
         consoleClear();
+        iprintf("FPS: %d  Polys: %d\n", fps, (int)GFX_POLYGON_RAM_USAGE);
         iprintf("X: %d\nY: %d\nZ: %d\n", (int)floorf(x), (int)y, (int)floorf(z));
         iprintf("Chunk: %d,%d\nPending: %d%s\n", (int)floorf(x) >> 4, (int)floorf(z) >> 4,
                 worldPendingChunkCount(x, z), worldGenerating() ? " (gen)" : "");
         iprintf("Ground: %s\n", isGrounded ? "Yes" : "No");
+        iprintf("Biome: %s\n", biomeName((int)floorf(x), (int)floorf(z)));
         iprintf("Block: %s\n", blockNames[currentBlockIndex]);
         iprintf("Network: %s (ID %u)\n", multiplayerTransportOpen() ?
             (multiplayerConnected() ? "online" : "connecting") : "offline",

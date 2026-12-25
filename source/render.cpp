@@ -1,6 +1,7 @@
 #include <nds.h>
 #include <stdlib.h>
 #include <new>
+#include <string.h>
 
 #include "render.h"
 #include "DisplayListBuilder.h"
@@ -44,11 +45,14 @@ u8 CubeFaces[] = {
 };
 
 u32 uv[4];
+int s_tileX = 0, s_tileY = 0;
 
 void setTextureTile(uint8_t tileX, uint8_t tileY, uint8_t i)
 {
     int u = tileX * 16;
     int v = tileY * 16;
+    s_tileX = tileX;
+    s_tileY = tileY;
 
     switch(i){
         case 0:
@@ -72,25 +76,17 @@ void setTextureTile(uint8_t tileX, uint8_t tileY, uint8_t i)
         }
 }
 
-u32 normals[] = {
-    NORMAL_PACK(0, floattov10(-.97), 0),
-    NORMAL_PACK(0, 0, floattov10(.97)),
-    NORMAL_PACK(floattov10(.97), 0, 0),
-    NORMAL_PACK(0, 0, floattov10(-.97)),
-    NORMAL_PACK(floattov10(-.97), 0, 0),
-    NORMAL_PACK(0, floattov10(.97), 0)
-};
+
+// 1 = franja da grama na cor do bioma (mais polígonos).
+#ifndef GRASS_SIDE_TINT
+#define GRASS_SIDE_TINT 0
+#endif
 
 namespace {
 
 void setTextureForBlock(uint8_t block, int face) {
     switch (block) {
         case 1: setTextureTile(1, 0, face); break;
-        case 2:
-            if (face == 0) setTextureTile(2, 0, face);
-            else if (face == 5) setTextureTile(12, 10, face);  // topo em cinza
-            else setTextureTile(15, 10, face);                // terra da lateral
-            break;
         case 3: setTextureTile(2, 0, face); break;
         case 4: setTextureTile(1, 1, face); break;
         case 5: setTextureTile(3, 1, face); break;
@@ -104,48 +100,268 @@ void setTextureForBlock(uint8_t block, int face) {
         case 14: setTextureTile(11, 0, face); break;
         case 15: setTextureTile(3, 4, face); break;
         case 16: setTextureTile(1, 3, face); break;
-        case 17:
-            if (face == 5 || face == 0) setTextureTile(5, 1, face);
-            else setTextureTile(4, 1, face);
+        case 19: setTextureTile(0, 3, face); break;
+        case 20: setTextureTile(4, 0, face); break;
+        case 22: setTextureTile(6, 1, face); break;
+        case 23: setTextureTile(7, 1, face); break;
+        case 24: setTextureTile(0, 4, face); break;
+        case 25: setTextureTile(1, 7, face); break;
+        case 26: setTextureTile(2, 7, face); break;
+        case 27: setTextureTile(1, 8, face); break;
+        case 28: setTextureTile(2, 8, face); break;
+        case 29: setTextureTile(1, 9, face); break;
+        case 30: setTextureTile(2, 9, face); break;
+        case 31: setTextureTile(1, 10, face); break;
+        case 32: setTextureTile(2, 10, face); break;
+        case 33: setTextureTile(1, 11, face); break;
+        case 34: setTextureTile(2, 11, face); break;
+        case 35: setTextureTile(1, 12, face); break;
+        case 36: setTextureTile(2, 12, face); break;
+        case 37: setTextureTile(1, 13, face); break;
+        case 38: setTextureTile(2, 13, face); break;
+        case 39: setTextureTile(1, 14, face); break;
+        case LAVA: setTextureTile(13, 14, face); break;
+        case COAL_ORE: setTextureTile(2, 2, face); break;
+        case IRON_ORE: setTextureTile(1, 2, face); break;
+        case GOLD_ORE: setTextureTile(0, 2, face); break;
+        case DIAMOND_ORE: setTextureTile(2, 3, face); break;
+        case REDSTONE_ORE: setTextureTile(3, 3, face); break;
+        case LAPIS_ORE: setTextureTile(0, 10, face); break;
+        case BIRCH_LEAVES: setTextureTile(14, 10, face); break;
+        case SPRUCE_LEAVES: setTextureTile(4, 8, face); break;
+        case TALL_GRASS: setTextureTile(7, 2, face); break;
+        case FERN: setTextureTile(8, 3, face); break;
+        case DEAD_BUSH: setTextureTile(7, 3, face); break;
+        case DANDELION: setTextureTile(13, 0, face); break;
+        case ROSE: setTextureTile(12, 0, face); break;
+        case BROWN_MUSHROOM: setTextureTile(13, 1, face); break;
+        case RED_MUSHROOM: setTextureTile(12, 1, face); break;
+        case SUGAR_CANE: setTextureTile(9, 4, face); break;
+        case SNOW_LAYER: setTextureTile(2, 4, face); break;
+        case BRICKS: setTextureTile(7, 0, face); break;
+        case MOSSY_COBBLE: setTextureTile(4, 2, face); break;
+        case SPAWNER: setTextureTile(1, 4, face); break;
+        case NETHERRACK: setTextureTile(7, 6, face); break;
+        case SOUL_SAND: setTextureTile(8, 6, face); break;
+        case GLOWSTONE: setTextureTile(9, 6, face); break;
+        case LAPIS_BLOCK: setTextureTile(0, 9, face); break;
+        case TORCH: setTextureTile(0, 5, face); break;
+        case REDSTONE_TORCH: setTextureTile(3, 6, face); break;
+        case LEVER: setTextureTile(0, 6, face); break;
+        case LADDER: setTextureTile(3, 5, face); break;
+        case WOOD_DOOR: setTextureTile(1, 6, face); break;
+        case WOOD_DOOR_TOP: setTextureTile(1, 5, face); break;
+        case IRON_DOOR: setTextureTile(2, 6, face); break;
+        case IRON_DOOR_TOP: setTextureTile(2, 5, face); break;
+        case TRAPDOOR: setTextureTile(4, 5, face); break;
+        case RAIL: setTextureTile(0, 8, face); break;
+        case POWERED_RAIL: setTextureTile(3, 10, face); break;
+        case DETECTOR_RAIL: setTextureTile(3, 12, face); break;
+        case REPEATER: setTextureTile(3, 8, face); break;
+        case REDSTONE_WIRE: setTextureTile(4, 10, face); break;
+        case OAK_SAPLING: setTextureTile(15, 0, face); break;
+        case SPRUCE_SAPLING: setTextureTile(15, 3, face); break;
+        case BIRCH_SAPLING: setTextureTile(15, 4, face); break;
+        case WHEAT: setTextureTile(15, 5, face); break;
+        case 18: setTextureTile(14, 10, face); break;
+        case 2:
+            if (face == 5) setTextureTile(12, 10, face);
+            else if (face == 0) setTextureTile(2, 0, face);
+            else setTextureTile(15, 10, face);
             break;
-        case 18: setTextureTile(14, 10, face); break;          // folhas em cinza
-        case 7: // TNT
-            if (face == 0) setTextureTile(10, 0, face);
-            else if (face == 5) setTextureTile(9, 0, face);
+        case 7:
+            if (face == 5) setTextureTile(9, 0, face);
+            else if (face == 0) setTextureTile(10, 0, face);
             else setTextureTile(8, 0, face);
             break;
-        case 19: setTextureTile(0, 3, face); break; // Sponge
-        case 20: setTextureTile(4, 0, face); break; // Oak Planks
-        case 21: // Cactus
-            if (face == 0) setTextureTile(7, 4, face);
-            else if (face == 5) setTextureTile(5, 4, face);
+        case 17:
+            if (face == 5) setTextureTile(5, 1, face);
+            else if (face == 0) setTextureTile(5, 1, face);
+            else setTextureTile(4, 1, face);
+            break;
+        case 21:
+            if (face == 5) setTextureTile(5, 4, face);
+            else if (face == 0) setTextureTile(7, 4, face);
             else setTextureTile(6, 4, face);
             break;
-        case 22: setTextureTile(6, 1, face); break; // Iron Block
-        case 23: setTextureTile(7, 1, face); break; // Gold Block
-        case 24: setTextureTile(0, 4, face); break; // White Wool
-        case 25: setTextureTile(1, 7, face); break; // Black Wool
-        case 26: setTextureTile(2, 7, face); break; // Gray Wool
-        case 27: setTextureTile(1, 8, face); break; // Red Wool
-        case 28: setTextureTile(2, 8, face); break; // Pink Wool
-        case 29: setTextureTile(1, 9, face); break; // Green Wool
-        case 30: setTextureTile(2, 9, face); break; // Lime Wool
-        case 31: setTextureTile(1, 10, face); break; // Brown Wool
-        case 32: setTextureTile(2, 10, face); break; // Yellow Wool
-        case 33: setTextureTile(1, 11, face); break; // Blue Wool
-        case 34: setTextureTile(2, 11, face); break; // Light Blue Wool
-        case 35: setTextureTile(1, 12, face); break; // Purple Wool
-        case 36: setTextureTile(2, 12, face); break; // Magenta Wool
-        case 37: setTextureTile(1, 13, face); break; // Cyan Wool
-        case 38: setTextureTile(2, 13, face); break; // Orange Wool
-        case 39: setTextureTile(1, 14, face); break; // Light Gray Wool
+        case SANDSTONE:
+            if (face == 5) setTextureTile(0, 11, face);
+            else if (face == 0) setTextureTile(0, 13, face);
+            else setTextureTile(0, 12, face);
+            break;
+        case BIRCH_LOG:
+            if (face == 5) setTextureTile(5, 1, face);
+            else if (face == 0) setTextureTile(5, 1, face);
+            else setTextureTile(5, 7, face);
+            break;
+        case SPRUCE_LOG:
+            if (face == 5) setTextureTile(5, 1, face);
+            else if (face == 0) setTextureTile(5, 1, face);
+            else setTextureTile(4, 7, face);
+            break;
+        case PUMPKIN:
+            if (face == 5) setTextureTile(6, 6, face);
+            else if (face == 0) setTextureTile(6, 6, face);
+            else if (face == 1) setTextureTile(7, 7, face);
+            else setTextureTile(6, 7, face);
+            break;
+        case JACK_O_LANTERN:
+            if (face == 5) setTextureTile(6, 6, face);
+            else if (face == 0) setTextureTile(6, 6, face);
+            else if (face == 1) setTextureTile(8, 7, face);
+            else setTextureTile(6, 7, face);
+            break;
+        case BOOKSHELF:
+            if (face == 5) setTextureTile(4, 0, face);
+            else if (face == 0) setTextureTile(4, 0, face);
+            else setTextureTile(3, 2, face);
+            break;
+        case CRAFTING_TABLE:
+            if (face == 5) setTextureTile(11, 2, face);
+            else if (face == 0) setTextureTile(4, 0, face);
+            else if (face == 1) setTextureTile(12, 3, face);
+            else setTextureTile(11, 3, face);
+            break;
+        case FURNACE:
+            if (face == 5) setTextureTile(14, 3, face);
+            else if (face == 0) setTextureTile(14, 3, face);
+            else if (face == 1) setTextureTile(12, 2, face);
+            else setTextureTile(13, 2, face);
+            break;
+        case FURNACE_LIT:
+            if (face == 5) setTextureTile(14, 3, face);
+            else if (face == 0) setTextureTile(14, 3, face);
+            else if (face == 1) setTextureTile(13, 3, face);
+            else setTextureTile(13, 2, face);
+            break;
+        case DISPENSER:
+            if (face == 5) setTextureTile(14, 3, face);
+            else if (face == 0) setTextureTile(14, 3, face);
+            else if (face == 1) setTextureTile(14, 2, face);
+            else setTextureTile(13, 2, face);
+            break;
+        case CHEST:
+            if (face == 5) setTextureTile(9, 1, face);
+            else if (face == 0) setTextureTile(9, 1, face);
+            else if (face == 1) setTextureTile(11, 1, face);
+            else setTextureTile(10, 1, face);
+            break;
+        case NOTE_BLOCK:
+            if (face == 5) setTextureTile(10, 4, face);
+            else if (face == 0) setTextureTile(10, 4, face);
+            else setTextureTile(10, 4, face);
+            break;
+        case JUKEBOX:
+            if (face == 5) setTextureTile(11, 4, face);
+            else if (face == 0) setTextureTile(10, 4, face);
+            else setTextureTile(10, 4, face);
+            break;
+        case DOUBLE_SLAB:
+            if (face == 5) setTextureTile(6, 0, face);
+            else if (face == 0) setTextureTile(6, 0, face);
+            else setTextureTile(5, 0, face);
+            break;
+        case STONE_SLAB:
+            if (face == 5) setTextureTile(6, 0, face);
+            else if (face == 0) setTextureTile(6, 0, face);
+            else setTextureTile(5, 0, face);
+            break;
+        case PISTON:
+            if (face == 5) setTextureTile(11, 6, face);
+            else if (face == 0) setTextureTile(13, 6, face);
+            else setTextureTile(12, 6, face);
+            break;
+        case STICKY_PISTON:
+            if (face == 5) setTextureTile(10, 6, face);
+            else if (face == 0) setTextureTile(13, 6, face);
+            else setTextureTile(12, 6, face);
+            break;
+        case FARMLAND:
+            if (face == 5) setTextureTile(7, 5, face);
+            else if (face == 0) setTextureTile(2, 0, face);
+            else setTextureTile(2, 0, face);
+            break;
+        case CAKE:
+            if (face == 5) setTextureTile(9, 7, face);
+            else if (face == 0) setTextureTile(12, 7, face);
+            else setTextureTile(10, 7, face);
+            break;
+        case BED:
+            if (face == 5) setTextureTile(7, 8, face);
+            else if (face == 0) setTextureTile(4, 0, face);
+            else setTextureTile(7, 9, face);
+            break;
         default: setTextureTile(0, 0, face); break;
     }
+}
+
+// Caixa ocupada pelo bloco, em dezesseis avos: {x0, y0, z0, x1, y1, z1}.
+struct Box { uint8_t x0, y0, z0, x1, y1, z1; };
+
+Box blockBox(uint8_t block) {
+    switch (block) {
+        case SNOW_LAYER:     return {0, 0, 0, 16, 2, 16};
+        case STONE_SLAB:     return {0, 0, 0, 16, 8, 16};
+        case FARMLAND:       return {0, 0, 0, 16, 15, 16};
+        case CAKE:           return {1, 0, 1, 15, 8, 15};
+        case BED:            return {0, 0, 0, 16, 9, 16};
+        case TORCH:
+        case REDSTONE_TORCH:
+        case LEVER:          return {7, 0, 7, 9, 10, 9};
+        case LADDER:         return {0, 0, 0, 16, 16, 1};
+        case WOOD_DOOR:
+        case WOOD_DOOR_TOP:
+        case IRON_DOOR:
+        case IRON_DOOR_TOP:  return {0, 0, 0, 16, 16, 3};
+        case TRAPDOOR:       return {0, 0, 0, 16, 3, 16};
+        case RAIL:
+        case POWERED_RAIL:
+        case DETECTOR_RAIL:
+        case REDSTONE_WIRE:  return {0, 0, 0, 16, 1, 16};
+        case REPEATER:       return {0, 0, 0, 16, 2, 16};
+        default:             return {0, 0, 0, 16, 16, 16};
+    }
+}
+
+// Peças quase sem espessura: só a face principal é desenhada (menos polígonos).
+int onlyFace(uint8_t block) {
+    if (block == LADDER) return 1;
+    if ((block >= RAIL && block <= DETECTOR_RAIL) || block == REDSTONE_WIRE) return 5;
+    return -1;
+}
+
+// Coordenada de textura de um canto, derivada da posição dele dentro do bloco.
+// Para o cubo inteiro dá o mesmo resultado de setTextureTile; em caixas menores, recorta.
+u32 boxUv(int face, int px, int py, int pz) {
+    int u, v;
+    switch (face) {
+        case 0: u = 16 - pz; v = px; break;
+        case 5: u = px; v = 16 - pz; break;
+        case 1: u = px; v = 16 - py; break;
+        case 2: u = 16 - pz; v = 16 - py; break;
+        case 3: u = 16 - px; v = 16 - py; break;
+        default: u = pz; v = 16 - py; break;
+    }
+    return TEXTURE_PACK(inttot16(s_tileX * 16 + u), inttot16(s_tileY * 16 + v));
 }
 
 // Faces na borda do chunk olham para o chunk vizinho. Se ele ainda não foi gerado,
 // a face fica escondida (o mundo remonta a faixa quando o vizinho chegar).
 bool faceVisible(ConstBlockData Chunk, const ChunkNeighbors& n, int x, int y, int z, int face) {
+    const uint8_t block = Chunk[x][y][z];
+    if (blockIsPartial(block)) {
+        const int only = onlyFace(block);
+        if (only >= 0) return face == only;
+        const Box box = blockBox(block);
+        // Faces recuadas para dentro do bloco nunca são escondidas pelo vizinho.
+        if ((face == 5 && box.y1 < 16) || (face == 1 && box.z1 < 16) || (face == 2 && box.x1 < 16) ||
+            (face == 3 && box.z0 > 0) || (face == 4 && box.x0 > 0)) return true;
+        if (block == SNOW_LAYER && face >= 1 && face <= 4) {
+            const int nx = x + (face == 2) - (face == 4), nz = z + (face == 1) - (face == 3);
+            if (nx >= 0 && nx < CHUNK_SIZE && nz >= 0 && nz < CHUNK_SIZE && Chunk[nx][y][nz] == SNOW_LAYER)
+                return false;
+        }
+    }
     if (face == 0) return y == 0 || !blockOccludes(Chunk[x][y - 1][z]);
     if (face == 1) {
         if (z == CHUNK_SIZE - 1) return n.posZ && !blockOccludes(n.posZ[x][y][0]);
@@ -163,7 +379,18 @@ bool faceVisible(ConstBlockData Chunk, const ChunkNeighbors& n, int x, int y, in
         if (x == 0) return n.negX && !blockOccludes(n.negX[CHUNK_SIZE - 1][y][z]);
         return !blockOccludes(Chunk[x - 1][y][z]);
     }
-    return y == CHUNK_HEIGHT - 1 || !blockOccludes(Chunk[x][y + 1][z]);
+    return y == CHUNK_HEIGHT - 1 || (!blockOccludes(Chunk[x][y + 1][z]) && Chunk[x][y + 1][z] != SNOW_LAYER);
+}
+
+// A célula de ar (x, y, z), possivelmente num vizinho, é visível de fora?
+bool cellOpen(const ChunkNeighbors& n, int x, int y, int z) {
+    if (y < 0 || y >= CHUNK_HEIGHT) return true;
+    const OpenMask* m = n.own;
+    if (x < 0) { m = n.side[0]; x = CHUNK_SIZE - 1; }
+    else if (x >= CHUNK_SIZE) { m = n.side[1]; x = 0; }
+    else if (z < 0) { m = n.side[2]; z = CHUNK_SIZE - 1; }
+    else if (z >= CHUNK_SIZE) { m = n.side[3]; z = 0; }
+    return !m || ((m->open[x][y] >> z) & 1);
 }
 
 // Retorna true se o pedaço contém blocos da Crossed Mesh.
@@ -195,11 +422,17 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
 
                 for (int face = 0; face < 6; face++) {
                     if (!faceVisible(Chunk, neighbors, x, y, z, face)) continue;
+                    if (neighbors.own) {          // na superfície, paredes de caverna não são desenhadas
+                        const bool solid = blockOccludes(block);
+                        const int ax = x + (solid ? (face == 2) - (face == 4) : 0);
+                        const int ay = y + (solid ? (face == 5) - (face == 0) : 0);
+                        const int az = z + (solid ? (face == 1) - (face == 3) : 0);
+                        if (!cellOpen(neighbors, ax, ay, az)) continue;
+                    }
 
                     // Envia um quad desta face. NORMAL dá a cor branca; COLOR aplica o bioma.
                     auto emitQuad = [&](bool tinted, u16 tint) {
-                        if (tinted) b.color(tint);
-                        else b.normal(normals[face]);
+                        b.color(tinted ? tint : RGB15(31, 31, 31));
 
                         for (int corner = 0; corner < 4; corner++) {
                             int vertexIndex = CubeFaces[face * 4 + corner];
@@ -208,35 +441,24 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
                             v16 vy = CubeVectors[vertexIndex * 3 + 1];
                             v16 vz = CubeVectors[vertexIndex * 3 + 2];
 
-                            if (block == BLOCK_CACTUS) {
-                                const v16 inset = floattov16(0.0625);
+                            // Posição do canto em dezesseis avos, limitada à caixa do bloco.
+                            const Box box = blockBox(block);
+                            const int px = vx ? box.x1 : box.x0;
+                            const int py = vy ? box.y1 : box.y0;
+                            const int pz = vz ? box.z1 : box.z0;
+                            vx = (v16)(px << 8);
+                            vy = (v16)(py << 8);
+                            vz = (v16)(pz << 8);
 
-                                switch (face) {
-                                    case 0: // Inferior
-                                    case 5: // Superior
-                                        /*vx = CactusVectors[vertexIndex * 3];
-                                        vz = CactusVectors[vertexIndex * 3 + 2];*/
-                                        break;
-
-                                    case 1: // Frente (+Z)
-                                        vz = floattov16(0.9375);
-                                        break;
-
-                                    case 2: // Direita (+X)
-                                        vx = floattov16(0.9375);
-                                        break;
-
-                                    case 3: // Trás (-Z)
-                                        vz = inset;
-                                        break;
-
-                                    case 4: // Esquerda (-X)
-                                        vx = inset;
-                                        break;
-                                }
+                            if (block == CACTUS) {        // lados recuados 1/16
+                                const v16 inset = 1 << 8, far = 15 << 8;
+                                if (face == 1) vz = far;
+                                else if (face == 2) vx = far;
+                                else if (face == 3) vz = inset;
+                                else if (face == 4) vx = inset;
                             }
 
-                            b.texCoordPacked(uv[corner]);
+                            b.texCoordPacked(blockIsPartial(block) ? boxUv(face, px, py, pz) : uv[corner]);
 
                             b.vertex16(
                                 (v16)(bx + vx),
@@ -247,17 +469,32 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
                     };
 
                     setTextureForBlock(block, face);
-                    if (block == BLOCK_GRASS && face == 5) {
+                    const bool snowy = block == GRASS && y + 1 < CHUNK_HEIGHT &&
+                                       (Chunk[x][y + 1][z] == SNOW_LAYER || Chunk[x][y + 1][z] == SNOW);
+                    if (snowy && face >= 1 && face <= 4) setTextureTile(4, 4, face);
+
+                    if (block == GRASS && face == 5) {
                         emitQuad(true, biomeGrassColor(originX + x, originZ + z));
-                    } else if (block == BLOCK_LEAVES) {
+                    } else if (block == LEAVES) {
                         emitQuad(true, biomeFoliageColor(originX + x, originZ + z));
+                    } else if (block == BIRCH_LEAVES) {
+                        emitQuad(true, RGB15(16, 20, 10));        // #80A755
+                    } else if (block == SPRUCE_LEAVES) {
+                        emitQuad(true, RGB15(12, 19, 12));        // #619961
+                    } else if (block == REDSTONE_WIRE) {
+                        emitQuad(true, RGB15(20, 0, 0));
+                    } else if (block == GRASS && face >= 1 && face <= 4 && !snowy) {
+                        // Franja colorida pelo bioma custa um segundo quad por face.
+#if GRASS_SIDE_TINT
+                        emitQuad(false, 0);
+                        setTextureTile(13, 10, face);
+                        emitQuad(true, biomeGrassColor(originX + x, originZ + z));
+#else
+                        setTextureTile(3, 0, face);
+                        emitQuad(false, 0);
+#endif
                     } else {
                         emitQuad(false, 0);
-                        // Lateral da grama: franja colorida no mesmo plano da terra.
-                        if (block == BLOCK_GRASS && face != 0) {
-                            setTextureTile(13, 10, face);
-                            emitQuad(true, biomeGrassColor(originX + x, originZ + z));
-                        }
                     }
                 }
             }
@@ -275,23 +512,24 @@ const u8 CrossedCorners[2][4][3] = {
     { {1,0,0}, {0,0,1}, {0,1,1}, {1,1,0} }
 };
 
-void buildCrossedGeometry(ConstBlockData Chunk, int band, int quadrant, DisplayListBuilder& b) {
+void buildCrossedGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, int originX, int originZ, int band, int quadrant, DisplayListBuilder& b) {
     int yStart = band * MESH_BAND_HEIGHT;
     int xOrigin = (quadrant & 1) ? 8 : 0;
     int zOrigin = (quadrant & 2) ? 8 : 0;
 
     b.polyFormat(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);
     b.begin(GL_QUADS);
-    // A cor do vértice vem da emissão aplicada pelo comando NORMAL.
-    b.normal(normals[5]);
 
     for (int y = yStart; y < yStart + MESH_BAND_HEIGHT; y++) {
         for (int z = zOrigin; z < zOrigin + 8; z++) {
             for (int x = xOrigin; x < xOrigin + 8; x++) {
                 uint8_t block = Chunk[x][y][z];
                 if (!blockIsCrossed(block)) continue;
+                if (neighbors.own && !cellOpen(neighbors, x, y, z)) continue;
 
                 setTextureForBlock(block, 1);  // face 1 = tile em pé, sem rotação
+                if (block == TALL_GRASS || block == FERN) b.color(biomeGrassColor(originX + x, originZ + z));
+                else b.color(RGB15(31, 31, 31));
                 for (int plane = 0; plane < 2; plane++) {
                     for (int corner = 0; corner < 4; corner++) {
                         const u8* c = CrossedCorners[plane][corner];
@@ -308,44 +546,62 @@ void buildCrossedGeometry(ConstBlockData Chunk, int band, int quadrant, DisplayL
     b.end();
 }
 
-// Mede, aloca e grava uma display list. build(builder) é chamado duas vezes.
+// Grava numa área temporária e copia no tamanho exato. Só se não couber é que a
+// geometria é percorrida de novo.
+u32 s_scratch[4096];
+
 template <typename Build>
 u32* compileList(Build build) {
-    DisplayListBuilder count(nullptr);
-    build(count);
-    u32 wordCount = count.finish();
-    if (wordCount == 0) return nullptr;
+    const u32 capacity = sizeof(s_scratch) / sizeof(s_scratch[0]) - 1;
+    DisplayListBuilder first(s_scratch, capacity);
+    build(first);
+    const u32 wordCount = first.finish();
+    if (first.getVertexCount() == 0) return nullptr;
 
     u32* list = new (std::nothrow) u32[wordCount + 1];
     if (!list) return nullptr;
 
-    DisplayListBuilder write(list, wordCount);
-    build(write);
-    write.finish();
-    if (write.overflowed()) {
-        delete[] list;
-        return nullptr;
+    if (!first.overflowed()) {
+        memcpy(list, s_scratch, (wordCount + 1) * sizeof(u32));
+    } else {
+        DisplayListBuilder write(list, wordCount);
+        build(write);
+        write.finish();
     }
     return list;
 }
 
+// A esfera em volta do pedaço 8x8x8 toca o campo de visão?
+// FOV vertical 70 graus, proporção 4:3, plano distante em 40 blocos.
+inline bool pieceVisible(const ViewCone& v, int x, int y, int z) {
+    const int dx = x * 16 - v.eyeX, dy = y * 16 - v.eyeY, dz = z * 16 - v.eyeZ;
+    const int radius = 111;                                  // 6,93 blocos em Q4
+    const int depth = (dx * v.fx + dy * v.fy + dz * v.fz) >> 12;
+    if (depth < -radius || depth > 40 * 16 + radius) return false;
+    int side = (dx * v.rx + dz * v.rz) >> 12;
+    if (side < 0) side = -side;
+    if (side > ((depth * 957) >> 10) + 152) return false;
+    int up = (dx * v.ux + dy * v.uy + dz * v.uz) >> 12;
+    if (up < 0) up = -up;
+    return up <= ((depth * 717) >> 10) + 136;
+}
+
 bool drawLists(u32* const (&lists)[MESH_BAND_COUNT][MESH_QUADRANTS],
-               int originX, int originZ, int minBand, int maxBand) {
+               int originX, int originZ, int minBand, int maxBand, const ViewCone& view) {
     for (int band = minBand; band <= maxBand; band++) {
         for (int q = 0; q < MESH_QUADRANTS; q++) {
             u32* list = lists[band][q];
-            if (!list || list[0] == 0) continue;
+            if (!list) continue;
+
+            const int x = originX + ((q & 1) ? 8 : 0) + 4;
+            const int y = band * MESH_BAND_HEIGHT + 4;
+            const int z = originZ + ((q & 2) ? 8 : 0) + 4;
+            if (!pieceVisible(view, x, y, z)) continue;
 
             if (GFX_VERTEX_RAM_USAGE >= 5500 || GFX_POLYGON_RAM_USAGE >= 1850) return false;
 
-            int xOrigin = (q & 1) ? 8 : 0;
-            int zOrigin = (q & 2) ? 8 : 0;
             glPushMatrix();
-            glTranslatef32(
-                inttof32(originX + xOrigin + 4),
-                inttof32(band * MESH_BAND_HEIGHT + 4),
-                inttof32(originZ + zOrigin + 4)
-            );
+            glTranslatef32(inttof32(x), inttof32(y), inttof32(z));
             glCallList(list);
             glPopMatrix(1);
         }
@@ -355,15 +611,17 @@ bool drawLists(u32* const (&lists)[MESH_BAND_COUNT][MESH_QUADRANTS],
 
 } // namespace
 
-void meshFree(ChunkMesh& mesh) {
-    for (int band = 0; band < MESH_BAND_COUNT; band++) {
-        for (int q = 0; q < MESH_QUADRANTS; q++) {
-            delete[] mesh.lists[band][q];
-            delete[] mesh.crossed[band][q];
-            mesh.lists[band][q] = nullptr;
-            mesh.crossed[band][q] = nullptr;
-        }
+void meshFreeBand(ChunkMesh& mesh, int band) {
+    for (int q = 0; q < MESH_QUADRANTS; q++) {
+        delete[] mesh.lists[band][q];
+        delete[] mesh.crossed[band][q];
+        mesh.lists[band][q] = nullptr;
+        mesh.crossed[band][q] = nullptr;
     }
+}
+
+void meshFree(ChunkMesh& mesh) {
+    for (int band = 0; band < MESH_BAND_COUNT; band++) meshFreeBand(mesh, band);
 }
 
 void meshRebuildBand(ChunkMesh& mesh, ConstBlockData Chunk, const ChunkNeighbors& neighbors,
@@ -377,7 +635,7 @@ void meshRebuildBand(ChunkMesh& mesh, ConstBlockData Chunk, const ChunkNeighbors
         u32* crossed = nullptr;
         if (hasCrossed) {
             crossed = compileList([&](DisplayListBuilder& b) {
-                buildCrossedGeometry(Chunk, band, quadrant, b);
+                buildCrossedGeometry(Chunk, neighbors, originX, originZ, band, quadrant, b);
             });
         }
 
@@ -388,10 +646,62 @@ void meshRebuildBand(ChunkMesh& mesh, ConstBlockData Chunk, const ChunkNeighbors
     }
 }
 
-bool meshDraw(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand) {
-    return drawLists(mesh.lists, originX, originZ, minBand, maxBand);
+bool meshDraw(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand,
+              const ViewCone& view) {
+    return drawLists(mesh.lists, originX, originZ, minBand, maxBand, view);
 }
 
-bool meshDrawCrossed(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand) {
-    return drawLists(mesh.crossed, originX, originZ, minBand, maxBand);
+bool meshDrawCrossed(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand,
+                     const ViewCone& view) {
+    return drawLists(mesh.crossed, originX, originZ, minBand, maxBand, view);
+}
+
+// Parte das colunas a céu aberto e espalha até 8 blocos para dentro de vãos.
+void meshComputeOpen(ConstBlockData blocks, OpenMask& mask) {
+    static uint16_t queueA[4096], queueB[4096];
+    auto passes = [](uint8_t b) { return !blockOccludes(b) || blockIsLeaves(b); };
+    int top[CHUNK_SIZE][CHUNK_SIZE];
+
+    memset(&mask, 0, sizeof(mask));
+    for (int x = 0; x < CHUNK_SIZE; x++) {
+        for (int z = 0; z < CHUNK_SIZE; z++) {
+            int y = CHUNK_HEIGHT - 1;
+            for (; y >= 0 && passes(blocks[x][y][z]); y--) mask.open[x][y] |= 1 << z;
+            top[x][z] = y + 1;                       // primeira célula a céu aberto
+        }
+    }
+
+    uint16_t *current = queueA, *next = queueB;
+    int count = 0;
+    // Sementes: células a céu aberto ao lado de uma coluna mais alta.
+    for (int x = 0; x < CHUNK_SIZE; x++) {
+        for (int z = 0; z < CHUNK_SIZE; z++) {
+            int highest = top[x][z];
+            if (x > 0 && top[x - 1][z] > highest) highest = top[x - 1][z];
+            if (x < 15 && top[x + 1][z] > highest) highest = top[x + 1][z];
+            if (z > 0 && top[x][z - 1] > highest) highest = top[x][z - 1];
+            if (z < 15 && top[x][z + 1] > highest) highest = top[x][z + 1];
+            for (int y = top[x][z]; y <= highest && y < CHUNK_HEIGHT && count < 4096; y++)
+                current[count++] = (uint16_t)(x << 11 | y << 4 | z);
+        }
+    }
+
+    for (int depth = 0; depth < 8 && count; depth++) {
+        int nextCount = 0;
+        auto visit = [&](int x, int y, int z) {
+            if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_HEIGHT || z < 0 || z >= CHUNK_SIZE) return;
+            if ((mask.open[x][y] >> z) & 1) return;
+            if (!passes(blocks[x][y][z]) || nextCount >= 4096) return;
+            mask.open[x][y] |= 1 << z;
+            next[nextCount++] = (uint16_t)(x << 11 | y << 4 | z);
+        };
+        for (int i = 0; i < count; i++) {
+            const int x = current[i] >> 11, y = (current[i] >> 4) & 127, z = current[i] & 15;
+            visit(x - 1, y, z); visit(x + 1, y, z);
+            visit(x, y - 1, z); visit(x, y + 1, z);
+            visit(x, y, z - 1); visit(x, y, z + 1);
+        }
+        uint16_t* swap = current; current = next; next = swap;
+        count = nextCount;
+    }
 }

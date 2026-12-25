@@ -14,6 +14,11 @@
 typedef uint8_t (*BlockData)[CHUNK_HEIGHT][CHUNK_SIZE];
 typedef const uint8_t (*ConstBlockData)[CHUNK_HEIGHT][CHUNK_SIZE];
 
+// Um bit por bloco (bit z de open[x][y]): ar que se alcança a partir do céu.
+struct OpenMask { uint16_t open[CHUNK_SIZE][CHUNK_HEIGHT]; };
+
+void meshComputeOpen(ConstBlockData blocks, OpenMask& mask);
+
 // Chunks vizinhos, usados para decidir se uma face na borda do chunk é visível.
 // nullptr = vizinho ainda não gerado (a face da borda é escondida).
 struct ChunkNeighbors {
@@ -21,23 +26,30 @@ struct ChunkNeighbors {
     ConstBlockData posX;
     ConstBlockData negZ;
     ConstBlockData posZ;
+    // Visibilidade de cavernas: máscara do chunk e dos vizinhos (negX, posX, negZ, posZ).
+    // own == nullptr desenha tudo (jogador debaixo da terra).
+    const OpenMask* own;
+    const OpenMask* side[4];
 };
 
-// IDs de blocos com tratamento especial na renderização.
-#define BLOCK_AIR 0
-#define BLOCK_GRASS 2
-#define BLOCK_LEAVES 18
-#define BLOCK_COBWEB 14
-#define BLOCK_GLASS 16
-#define BLOCK_CACTUS 21
+#include "blocks.h"
 
-// Blocos desenhados como dois planos diagonais (futuramente plantas e flores).
-inline bool blockIsCrossed(uint8_t block) { return block == BLOCK_COBWEB; }
+#define BLOCK_AIR AIR
+#define BLOCK_COBWEB COBWEB
+
+// Blocos desenhados como dois planos diagonais (teia, plantas, flores).
+inline bool blockIsCrossed(uint8_t block) { return block == COBWEB || blockIsPlant(block); }
 
 // true se o bloco esconde a face do vizinho que encosta nele.
 inline bool blockOccludes(uint8_t block) {
-    return block != BLOCK_AIR && block != BLOCK_GLASS && block != BLOCK_CACTUS && !blockIsCrossed(block);
+    return block != AIR && block != GLASS && block != CACTUS && !blockIsCrossed(block) && !blockIsPartial(block);
 }
+
+// Câmera em ponto fixo, para descartar pedaços fora da tela.
+struct ViewCone {
+    int eyeX, eyeY, eyeZ;                  // blocos em Q4
+    int fx, fy, fz, rx, rz, ux, uy, uz;    // direções em Q12
+};
 
 struct ChunkMesh {
     uint32_t* lists[MESH_BAND_COUNT][MESH_QUADRANTS];    // Solid Mesh (POLY_CULL_BACK)
@@ -47,14 +59,16 @@ struct ChunkMesh {
 void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]);
 
 void meshFree(ChunkMesh& mesh);
+void meshFreeBand(ChunkMesh& mesh, int band);
 void meshRebuildBand(ChunkMesh& mesh, ConstBlockData blocks, const ChunkNeighbors& neighbors,
                      int originX, int originZ, int band);
 
 // Desenha as faixas [minBand, maxBand] do chunk cuja origem no mundo é (originX, 0, originZ).
 // Retorna false se o limite de polígonos/vértices do hardware foi atingido
 // (quem chama deve parar de desenhar chunks nesse frame).
-bool meshDraw(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand);
+bool meshDraw(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand, const ViewCone& view);
 
 // Igual a meshDraw, para a Crossed Mesh. Deixa o estado de polígono em CULL_NONE:
 // quem chama deve restaurar o formato depois.
-bool meshDrawCrossed(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand);
+bool meshDrawCrossed(const ChunkMesh& mesh, int originX, int originZ, int minBand, int maxBand,
+                     const ViewCone& view);

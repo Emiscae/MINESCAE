@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 #define CHUNK_SIZE 16
-#define CHUNK_HEIGHT 128
+#define CHUNK_HEIGHT 256
 
 // Geração de terreno de UM chunk. Determinística: o mesmo (chunkX, chunkZ) e a
 // mesma seed sempre produzem os mesmos blocos.

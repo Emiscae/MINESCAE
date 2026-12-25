@@ -2,7 +2,7 @@
 
 DisplayListBuilder::DisplayListBuilder(u32* output, u32 capacity)
     : out(output), wordIndex(0), capacity(capacity), overflow(false),
-      cmdCount(0), paramCount(0), vertexCount(0) {
+      cmdCount(0), lastColor(0xFFFFFFFFu), vertexCount(0) {
 }
 
 void DisplayListBuilder::writeWord(u32 word) {
@@ -13,76 +13,43 @@ void DisplayListBuilder::writeWord(u32 word) {
     wordIndex++;
 }
 
-void DisplayListBuilder::pushCommand(u8 command) {
-    cmdQueue[cmdCount++] = command;
-}
-
-void DisplayListBuilder::pushParam(u32 param) {
-    paramQueue[paramCount++] = param;
+// Comandos vão em grupos de 4 por palavra, seguidos dos parâmetros na mesma ordem.
+void DisplayListBuilder::push(u8 command, u32 param) {
+    cmdQueue[cmdCount] = command;
+    paramQueue[cmdCount] = param;
+    if (++cmdCount == 4) flushGroup();
 }
 
 void DisplayListBuilder::flushGroup() {
     if (cmdCount == 0) return;
 
-    u8 c0 = cmdQueue[0];
     u8 c1 = cmdCount > 1 ? cmdQueue[1] : FIFO_NOP;
     u8 c2 = cmdCount > 2 ? cmdQueue[2] : FIFO_NOP;
     u8 c3 = cmdCount > 3 ? cmdQueue[3] : FIFO_NOP;
-    writeWord(FIFO_COMMAND_PACK(c0, c1, c2, c3));
-
-    for (int i = 0; i < paramCount; i++) writeWord(paramQueue[i]);
-
+    writeWord(FIFO_COMMAND_PACK(cmdQueue[0], c1, c2, c3));
+    for (int i = 0; i < cmdCount; i++) writeWord(paramQueue[i]);
     cmdCount = 0;
-    paramCount = 0;
 }
 
-void DisplayListBuilder::maybeFlush() {
-    // V16 and BEGIN/NORMAL/TEX commands have varying parameter counts.
-    // Flush immediately so command and parameter words never become misaligned.
-    flushGroup();
-}
+void DisplayListBuilder::polyFormat(u32 attr) { push(FIFO_POLY_FORMAT, attr); }
 
-void DisplayListBuilder::polyFormat(u32 attr) {
-    pushCommand(FIFO_POLY_FORMAT);
-    pushParam(attr);
-    maybeFlush();
-}
-
-void DisplayListBuilder::begin(int primitive) {
-    pushCommand(FIFO_BEGIN);
-    pushParam((u32)primitive);
-    maybeFlush();
-}
-
-void DisplayListBuilder::normal(u32 packedNormal) {
-    pushCommand(FIFO_NORMAL);
-    pushParam(packedNormal);
-    maybeFlush();
-}
+void DisplayListBuilder::begin(int primitive) { push(FIFO_BEGIN, (u32)primitive); }
 
 void DisplayListBuilder::color(u16 rgb15) {
-    pushCommand(FIFO_COLOR);
-    pushParam(rgb15);
-    maybeFlush();
+    if (lastColor == rgb15) return;            // a cor continua valendo para os próximos vértices
+    lastColor = rgb15;
+    push(FIFO_COLOR, rgb15);
 }
 
-void DisplayListBuilder::texCoordPacked(u32 packedUV) {
-    pushCommand(FIFO_TEX_COORD);
-    pushParam(packedUV);
-    maybeFlush();
-}
+void DisplayListBuilder::texCoordPacked(u32 packedUV) { push(FIFO_TEX_COORD, packedUV); }
 
-void DisplayListBuilder::end() {
-    /*pushCommand(FIFO_END);
-    maybeFlush();*/
-}
+void DisplayListBuilder::end() {}
 
+// VERTEX10 (formato 4.6) cabe em uma palavra e representa os dezesseis avos exatamente.
 void DisplayListBuilder::vertex16(v16 x, v16 y, v16 z) {
     vertexCount++;
-    pushCommand(FIFO_VERTEX16);
-    pushParam(VERTEX_PACK(x, y));
-    pushParam(VERTEX_PACK(z, 0));
-    maybeFlush();
+    push(FIFO_VERTEX10, (u32)((x >> 6) & 0x3FF) | ((u32)((y >> 6) & 0x3FF) << 10) |
+                        ((u32)((z >> 6) & 0x3FF) << 20));
 }
 
 u32 DisplayListBuilder::finish() {

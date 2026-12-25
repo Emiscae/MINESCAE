@@ -8,7 +8,6 @@ public:
 
     void polyFormat(u32 attr);
     void begin(int primitive);
-    void normal(u32 packedNormal);
     void color(u16 rgb15);
     void texCoordPacked(u32 packedUV);
     void vertex16(v16 x, v16 y, v16 z);
@@ -25,14 +24,12 @@ private:
     bool overflow;
 
     u8 cmdQueue[4];
-    u32 paramQueue[12];
+    u32 paramQueue[4];
     int cmdCount;
-    int paramCount;
+    u32 lastColor;
     u32 vertexCount;
 
     void writeWord(u32 word);
-    void pushCommand(u8 command);
-    void pushParam(u32 param);
-    void maybeFlush();
+    void push(u8 command, u32 param);     // todos os comandos usados têm 1 parâmetro
     void flushGroup();
 };
