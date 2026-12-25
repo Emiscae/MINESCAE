@@ -301,10 +301,17 @@ bool worldIsLoaded(int x, int z) {
 
 bool worldIsSolid(int x, int y, int z) {
     if (y < 0 || y >= CHUNK_HEIGHT) return true;
+
     Slot* s = findReady(chunkOf(x), chunkOf(z));
     if (!s) return true;
-    // Teia (e futuras plantas) não têm colisão.
-    return blockOccludes(s->blocks[localOf(x)][y][localOf(z)]);
+
+    uint8_t block = s->blocks[localOf(x)][y][localOf(z)];
+
+    // Blocos sem colisão física.
+    if (block == BLOCK_AIR || block == BLOCK_COBWEB)
+        return false;
+
+    return true;
 }
 
 bool worldSetBlock(int x, int y, int z, uint8_t block, bool allowUnloaded) {

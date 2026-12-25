@@ -28,12 +28,16 @@ struct ChunkNeighbors {
 #define BLOCK_GRASS 2
 #define BLOCK_LEAVES 18
 #define BLOCK_COBWEB 14
+#define BLOCK_GLASS 16
+#define BLOCK_CACTUS 21
 
 // Blocos desenhados como dois planos diagonais (futuramente plantas e flores).
 inline bool blockIsCrossed(uint8_t block) { return block == BLOCK_COBWEB; }
 
 // true se o bloco esconde a face do vizinho que encosta nele.
-inline bool blockOccludes(uint8_t block) { return block != BLOCK_AIR && !blockIsCrossed(block); }
+inline bool blockOccludes(uint8_t block) {
+    return block != BLOCK_AIR && block != BLOCK_GLASS && block != BLOCK_CACTUS && !blockIsCrossed(block);
+}
 
 struct ChunkMesh {
     uint32_t* lists[MESH_BAND_COUNT][MESH_QUADRANTS];    // Solid Mesh (POLY_CULL_BACK)

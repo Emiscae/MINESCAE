@@ -19,6 +19,20 @@ v16 CubeVectors[] = {
     floattov16(0.0), floattov16(1.0),  floattov16(0.0)
 };
 
+v16 CactusVectors[] = {
+    // Parte inferior
+    floattov16(0.0625), floattov16(0.0), floattov16(1.0),
+    floattov16(1.0),    floattov16(0.0), floattov16(1.0),
+    floattov16(1.0),    floattov16(0.0), floattov16(0.0),
+    floattov16(0.0625), floattov16(0.0), floattov16(0.0),
+
+    // Parte superior
+    floattov16(0.0625), floattov16(1.0), floattov16(1.0),
+    floattov16(1.0),    floattov16(1.0), floattov16(1.0),
+    floattov16(1.0),    floattov16(1.0), floattov16(0.0),
+    floattov16(0.0625), floattov16(1.0), floattov16(0.0)
+};
+
 // faces
 u8 CubeFaces[] = {
     3,2,1,0,
@@ -67,134 +81,6 @@ u32 normals[] = {
     NORMAL_PACK(0, floattov10(.97), 0)
 };
 
-void drawQuad(int poly)
-{ 
-    u32 f1 = CubeFaces[poly * 4];
-    u32 f2 = CubeFaces[poly * 4 + 1];
-    u32 f3 = CubeFaces[poly * 4 + 2];
-    u32 f4 = CubeFaces[poly * 4 + 3];
-
-    glNormal(normals[poly]);
-
-    GFX_TEX_COORD = uv[0];
-    glVertex3v16(
-        CubeVectors[f1 * 3],
-        CubeVectors[f1 * 3 + 1],
-        CubeVectors[f1 * 3 + 2]
-    );
-
-    GFX_TEX_COORD = uv[1];
-    glVertex3v16(
-        CubeVectors[f2 * 3],
-        CubeVectors[f2 * 3 + 1],
-        CubeVectors[f2 * 3 + 2]
-    );
-
-    GFX_TEX_COORD = uv[2];
-    glVertex3v16(
-        CubeVectors[f3 * 3],
-        CubeVectors[f3 * 3 + 1],
-        CubeVectors[f3 * 3 + 2]
-    );
-
-    GFX_TEX_COORD = uv[3];
-    glVertex3v16(
-        CubeVectors[f4 * 3],
-        CubeVectors[f4 * 3 + 1],
-        CubeVectors[f4 * 3 + 2]
-    );
-}
-
-void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]){
-    const uint8_t block = Chunk[x][y][z];
-    if (block == 0) return;
-
-    glPushMatrix();
-    glTranslatef32(inttof32(x), inttof32(y), inttof32(z));
-    glBegin(GL_QUAD);
-    for (int i = 0; i < 6; i++){
-            switch(block){
-                case 0: // Air
-                    break;
-                case 1: // Stone
-                    setTextureTile(1, 0, i);
-                    break;  
-                case 2: // Grass
-                    if(i == 0) setTextureTile(2, 0, i);
-                    else if(i == 5){
-                        setTextureTile(0, 0, i);
-                    }
-                    else{
-                        setTextureTile(3, 0, i);
-                    }
-                    break;
-                case 3: // Dirt
-                    setTextureTile(2, 0, i);
-                    break;
-                case 9: // Water
-                    setTextureTile(15, 13, i);
-                    break;
-                case 10: // Obsidian
-                    setTextureTile(5, 2, i);
-                    break;
-                case 11: // Diamond Block
-                    setTextureTile(8, 1, i);
-                    break;
-                case 12: // Sand
-                    setTextureTile(2, 1, i);
-                    break;
-                case 13: // Cobblestone
-                    setTextureTile(0, 1, i);
-                    break;
-                case 14: // Cobweb
-                    setTextureTile(11, 0, i);
-                    break;
-                case 17: // Log
-                    if(i == 5 || i == 0){
-                        setTextureTile(5, 1, i);
-                    }
-                    else{
-                        setTextureTile(4, 1, i);
-                    }
-                    break;
-                case 18: // Leaves
-                    setTextureTile(3, 1, i);
-                    break;
-                case 7: // TNT
-                    if(i == 0) setTextureTile(10, 0, i);
-                    else if(i == 5){
-                        setTextureTile(9, 0, i);
-                    }
-                    else{
-                        setTextureTile(8, 0, i);
-                    }
-                    break;
-            }
-        
-            // Down 
-            if (i == 0 && (y == 0 || Chunk[x][y - 1][z] == 0)) drawQuad(i);
-
-            // Front
-            if (i == 1 && (z == CHUNK_SIZE - 1 || Chunk[x][y][z + 1] == 0)) drawQuad(i);
-
-            // Right
-            if (i == 2 && (x == CHUNK_SIZE - 1 || Chunk[x + 1][y][z] == 0)) drawQuad(i);     
-
-            // Back
-            if (i == 3 && (z == 0 || Chunk[x][y][z - 1] == 0)) drawQuad(i);       
-
-            // Left
-            if (i == 4 && (x == 0 || Chunk[x - 1][y][z] == 0)) drawQuad(i);
-
-            // Up
-            if (i == 5 && (y == CHUNK_HEIGHT - 1 || Chunk[x][y + 1][z] == 0)) drawQuad(i); 
-            
-        }
-    glEnd();
-
-    glPopMatrix(1);
-}
-
 namespace {
 
 void setTextureForBlock(uint8_t block, int face) {
@@ -206,22 +92,53 @@ void setTextureForBlock(uint8_t block, int face) {
             else setTextureTile(15, 10, face);                // terra da lateral
             break;
         case 3: setTextureTile(2, 0, face); break;
+        case 4: setTextureTile(1, 1, face); break;
+        case 5: setTextureTile(3, 1, face); break;
+        case 6: setTextureTile(8, 4, face); break;
+        case 8: setTextureTile(2, 4, face); break;
         case 9: setTextureTile(15, 13, face); break;
         case 10: setTextureTile(5, 2, face); break;
         case 11: setTextureTile(8, 1, face); break;
         case 12: setTextureTile(2, 1, face); break;
         case 13: setTextureTile(0, 1, face); break;
         case 14: setTextureTile(11, 0, face); break;
+        case 15: setTextureTile(3, 4, face); break;
+        case 16: setTextureTile(1, 3, face); break;
         case 17:
             if (face == 5 || face == 0) setTextureTile(5, 1, face);
             else setTextureTile(4, 1, face);
             break;
         case 18: setTextureTile(14, 10, face); break;          // folhas em cinza
-        case 7:
+        case 7: // TNT
             if (face == 0) setTextureTile(10, 0, face);
             else if (face == 5) setTextureTile(9, 0, face);
             else setTextureTile(8, 0, face);
             break;
+        case 19: setTextureTile(0, 3, face); break; // Sponge
+        case 20: setTextureTile(4, 0, face); break; // Oak Planks
+        case 21: // Cactus
+            if (face == 0) setTextureTile(7, 4, face);
+            else if (face == 5) setTextureTile(5, 4, face);
+            else setTextureTile(6, 4, face);
+            break;
+        case 22: setTextureTile(6, 1, face); break; // Iron Block
+        case 23: setTextureTile(7, 1, face); break; // Gold Block
+        case 24: setTextureTile(0, 4, face); break; // White Wool
+        case 25: setTextureTile(1, 7, face); break; // Black Wool
+        case 26: setTextureTile(2, 7, face); break; // Gray Wool
+        case 27: setTextureTile(1, 8, face); break; // Red Wool
+        case 28: setTextureTile(2, 8, face); break; // Pink Wool
+        case 29: setTextureTile(1, 9, face); break; // Green Wool
+        case 30: setTextureTile(2, 9, face); break; // Lime Wool
+        case 31: setTextureTile(1, 10, face); break; // Brown Wool
+        case 32: setTextureTile(2, 10, face); break; // Yellow Wool
+        case 33: setTextureTile(1, 11, face); break; // Blue Wool
+        case 34: setTextureTile(2, 11, face); break; // Light Blue Wool
+        case 35: setTextureTile(1, 12, face); break; // Purple Wool
+        case 36: setTextureTile(2, 12, face); break; // Magenta Wool
+        case 37: setTextureTile(1, 13, face); break; // Cyan Wool
+        case 38: setTextureTile(2, 13, face); break; // Orange Wool
+        case 39: setTextureTile(1, 14, face); break; // Light Gray Wool
         default: setTextureTile(0, 0, face); break;
     }
 }
@@ -267,6 +184,8 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
         for (int z = zOrigin; z < zEnd; z++) {
             for (int x = xOrigin; x < xEnd; x++) {
                 uint8_t block = Chunk[x][y][z];
+
+
                 if (block == BLOCK_AIR) continue;
                 if (blockIsCrossed(block)) { hasCrossed = true; continue; }
 
@@ -284,11 +203,45 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
 
                         for (int corner = 0; corner < 4; corner++) {
                             int vertexIndex = CubeFaces[face * 4 + corner];
+
+                            v16 vx = CubeVectors[vertexIndex * 3];
+                            v16 vy = CubeVectors[vertexIndex * 3 + 1];
+                            v16 vz = CubeVectors[vertexIndex * 3 + 2];
+
+                            if (block == BLOCK_CACTUS) {
+                                const v16 inset = floattov16(0.0625);
+
+                                switch (face) {
+                                    case 0: // Inferior
+                                    case 5: // Superior
+                                        /*vx = CactusVectors[vertexIndex * 3];
+                                        vz = CactusVectors[vertexIndex * 3 + 2];*/
+                                        break;
+
+                                    case 1: // Frente (+Z)
+                                        vz = floattov16(0.9375);
+                                        break;
+
+                                    case 2: // Direita (+X)
+                                        vx = floattov16(0.9375);
+                                        break;
+
+                                    case 3: // Trás (-Z)
+                                        vz = inset;
+                                        break;
+
+                                    case 4: // Esquerda (-X)
+                                        vx = inset;
+                                        break;
+                                }
+                            }
+
                             b.texCoordPacked(uv[corner]);
+
                             b.vertex16(
-                                (v16)(bx + CubeVectors[vertexIndex * 3]),
-                                (v16)(by + CubeVectors[vertexIndex * 3 + 1]),
-                                (v16)(bz + CubeVectors[vertexIndex * 3 + 2])
+                                (v16)(bx + vx),
+                                (v16)(by + vy),
+                                (v16)(bz + vz)
                             );
                         }
                     };

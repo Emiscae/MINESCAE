@@ -21,6 +21,8 @@
 
 float moveSpeed = 0.072f;
 
+PrintConsole bottomScreen;
+
 // Fatores de movimento dentro da teia (os mesmos do Minecraft Java).
 #define COBWEB_HORIZONTAL_FACTOR 0.25f
 #define COBWEB_VERTICAL_FACTOR   0.05f
@@ -123,8 +125,8 @@ bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
     return false; // Nenhum bloco no alcance
 }
 
-const uint8_t buildableBlocks[] = {1, 2, 3, 7, 10, 11, 12, 13, 14, 17, 18};
-const char* blockNames[] = {"Stone", "Grass", "Dirt", "TNT", "Obsidian", "Diamond Block", "Sand", "Cobblestone", "Cobweb", "Log", "Leaves"};
+const uint8_t buildableBlocks[] = {1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39};
+const char* blockNames[] = {"Stone", "Grass", "Dirt", "Bedrock", "Gravel", "Clay", "TNT", "Snow", "Obsidian", "Block of Diamond", "Sand", "Cobblestone", "Cobweb", "Ice", "Glass", "Log", "Leaves", "Sponge", "Oak Planks", "Cactus", "Block of Iron", "Block of Gold", "White Wool", "Black Wool", "Gray Wool", "Red Wool", "Pink Wool", "Green Wool", "Lime Wool", "Brown Wool", "Yellow Wool", "Blue Wool", "Light Blue Wool", "Purple Wool", "Magenta Wool", "Cyan Wool", "Orange Wool", "Light Gray Wool"};
 int currentBlockIndex = 0;
 
 bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY, uint8_t blockType) {
@@ -203,6 +205,38 @@ bool hasFloor(float x, float y, float z) {
         }
     }
     return false;
+} 
+
+void initBottomScreen() {
+    videoSetModeSub(MODE_0_2D);
+
+    // Reserva VRAM C para os backgrounds da tela inferior
+    vramSetBankC(VRAM_C_SUB_BG);
+
+    // Inicializa o console
+    consoleInit(
+        &bottomScreen,
+        0,
+        BgType_Text4bpp,
+        BgSize_T_256x256,
+        31,
+        0,
+        false,
+        true
+    );
+
+    consoleSelect(&bottomScreen);
+
+    // Fundo cinza escuro
+    BG_PALETTE_SUB[0] = RGB15(16, 16, 16);
+
+    bgInitSub(
+        3,
+        BgType_Bmp16,
+        BgSize_B16_256x256,
+        0,
+        0
+    );
 }
 
 int main()
@@ -221,13 +255,16 @@ int main()
     glEnable(GL_TEXTURE_2D);
     glViewport(0, 0, 255, 191);
     glEnable(GL_ANTIALIAS);
+
+    initBottomScreen();
+    //initGUI();
     
     // Configuração de Fog (Mantido igual)
     glEnable(GL_FOG);
     glFogColor(18, 20, 24, 31);
     glFogOffset(0x7000);
     glFogShift(3);
-    for(int i = 0; i < 32; i++) glFogDensity(i, i * 4);
+    for(int i = 0; i < 32; i++) glFogDensity(i, i * 2);
 
     glClearColor(18, 20, 24, 31);
     glClearPolyID(63);
@@ -252,7 +289,7 @@ int main()
         0.0, 1.0, 0.0
     );
 
-    consoleDemoInit();
+    //consoleDemoInit();
 
     iprintf("Multiplayer Server\n");
     iprintf("Connect? <A> Yes <B> No");
@@ -441,6 +478,7 @@ int main()
         multiplayerRenderPlayers();
 
         drawCrosshair();
+        //drawGUI();
 
         glFlush(0);
         swiWaitForVBlank();
