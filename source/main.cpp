@@ -31,12 +31,6 @@ PrintConsole bottomScreen;
 
 const uint64_t WORLD_SEED = 64315;
 
-// O protocolo multiplayer ainda usa coordenadas locais de 8 bits, então só o chunk
-// (0,0) é sincronizado com o servidor (veja MULTIPLAYER.md).
-static bool multiplayerSyncsBlock(int x, int z) {
-    return x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE;
-}
-
 int changedBlockX = -1;
 int changedBlockY = -1;
 int changedBlockZ = -1;
@@ -336,9 +330,17 @@ int main()
                 if(retryConnection) continue;
             }
             consoleClear();
-            iprintf("Generating spawn chunk...\n");
-            worldInit(WORLD_SEED);
-            worldPreload(0, 0);
+            iprintf("Waiting for spawn chunk...\n");
+            worldInit(WORLD_SEED, true);
+            if (!worldPreload(0, 0)) {
+                iprintf("Connection lost.\nPress <START> to exit.\n");
+                while (pmMainLoop()) {
+                    scanKeys();
+                    if (keysDown() & KEY_START) break;
+                    swiWaitForVBlank();
+                }
+                return 0;
+            }
             break;
         }
         if (keysM & KEY_B){
@@ -349,6 +351,8 @@ int main()
             break;
         }
     }
+
+    multiplayerWorldReady();
 
     // O relevo agora varia: nasce em cima do bloco sólido mais alto da coluna.
     for (int top = CHUNK_HEIGHT - 2; top > 0; top--) {
@@ -426,12 +430,15 @@ int main()
         if (inWeb) velocityY = 0;
 
         if ((keysD & KEY_R) && breakBlockLookedAt(x, y, z, camRotX, camRotY)) {
-            if (multiplayerSyncsBlock(changedBlockX, changedBlockZ))
-                multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+            multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
         }
         if ((keysD & KEY_L) && placeBlockLookedAt(x, y, z, camRotX, camRotY, buildableBlocks[currentBlockIndex])) {
-            if (multiplayerSyncsBlock(changedBlockX, changedBlockZ))
-                multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+            multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+            if ((changedBlockType == WOOD_DOOR || changedBlockType == IRON_DOOR) &&
+                changedBlockY + 1 < CHUNK_HEIGHT) {
+                multiplayerSendBlock(changedBlockX, changedBlockY + 1, changedBlockZ,
+                                     changedBlockType + 1);
+            }
         }
         // SELECT troca de bloco; segurando, avança sozinho.
         static int selectFrames = 0;
@@ -521,7 +528,8 @@ int main()
         iprintf("Biome: %s\n", biomeName((int)floorf(x), (int)floorf(z)));
         iprintf("Block: %s\n", blockNames[currentBlockIndex]);
         iprintf("Network: %s (ID %u)\n", multiplayerTransportOpen() ?
-            (multiplayerConnected() ? "online" : "connecting") : "offline",
+            (multiplayerConnected() ? "online" : "connecting") :
+            (worldConnectionLost() ? "LOST" : "offline"),
             multiplayerPlayerId());
     }
 

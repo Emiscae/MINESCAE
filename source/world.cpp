@@ -6,6 +6,7 @@
 #include "world.h"
 #include "render.h"
 #include "biome.h"
+#include "multiplayer.h"
 
 namespace {
 
@@ -238,6 +239,8 @@ bool rebuildOneBand(int pcx, int pcz, int playerY) {
 
 bool s_jobActive = false;
 Slot* s_jobSlot = nullptr;
+bool s_serverChunks = false;
+bool s_jobServerWaiting = false;
 
 void startJob(int cx, int cz) {
     Slot& s = s_slots[slotIndex(cx, cz)];
@@ -245,7 +248,16 @@ void startJob(int cx, int cz) {
     s.cx = cx;
     s.cz = cz;
     s.state = SLOT_GENERATING;
-    chunkGenBegin(cx, cz, s.blocks);
+    s_jobServerWaiting = s_serverChunks;
+    if (s_serverChunks) {
+        if (!multiplayerRequestChunk(cx, cz)) {   // sem conexão: o slot fica vazio
+            s.state = SLOT_EMPTY;
+            s_jobServerWaiting = false;
+            return;
+        }
+    } else {
+        chunkGenBegin(cx, cz, s.blocks);
+    }
     s_jobSlot = &s;
     s_jobActive = true;
 }
@@ -254,6 +266,7 @@ void abortJob() {
     if (s_jobSlot) s_jobSlot->state = SLOT_EMPTY;
     s_jobSlot = nullptr;
     s_jobActive = false;
+    s_jobServerWaiting = false;
 }
 
 void finishJob() {
@@ -264,6 +277,7 @@ void finishJob() {
     s.meshed = false;
     s_jobSlot = nullptr;
     s_jobActive = false;
+    s_jobServerWaiting = false;
     notifyNeighbors(s);
 }
 
@@ -290,7 +304,7 @@ inline int playerChunk(float v) { return chunkOf((int)floorf(v)); }
 // API pública
 // ===========================================================================
 
-void worldInit(uint64_t seed) {
+void worldInit(uint64_t seed, bool serverChunks) {
     for (int i = 0; i < SLOT_COUNT; i++) {
         meshFree(s_slots[i].mesh);
         s_slots[i].state = SLOT_EMPTY;
@@ -300,17 +314,37 @@ void worldInit(uint64_t seed) {
     s_editNext = 0;
     s_jobActive = false;
     s_jobSlot = nullptr;
+    s_jobServerWaiting = false;
     s_underground = false;
+    s_serverChunks = serverChunks;
     chunkGenInit(seed);
     biomeInit(seed);
 }
 
-void worldPreload(int cx, int cz) {
+bool worldConnectionLost() {
+    return s_serverChunks && !multiplayerTransportOpen();
+}
+
+bool worldPreload(int cx, int cz) {
     startJob(cx, cz);
-    while (!chunkGenStep()) {}
-    finishJob();
+    while (s_jobActive) {
+        if (s_jobServerWaiting) {
+            multiplayerUpdate(0.0f, 0.0f, 0.0f);
+            if (multiplayerTakeChunk(cx, cz, &s_jobSlot->blocks[0][0][0])) {
+                finishJob();
+            } else if (!multiplayerTransportOpen()) {
+                abortJob();
+            } else {
+                swiWaitForVBlank();
+            }
+        } else if (chunkGenStep()) {
+            finishJob();
+        }
+    }
+    if (!findReady(cx, cz)) return false;
     updateMembership(cx, cz);
     while (rebuildOneBand(cx, cz, CHUNK_HEIGHT / 2)) {}
+    return true;
 }
 
 void worldUpdate(float playerX, float playerY, float playerZ) {
@@ -321,7 +355,16 @@ void worldUpdate(float playerX, float playerY, float playerZ) {
     trimBands((int)playerY);
     updateUnderground((int)floorf(playerX), (int)(playerY + 1.62f), (int)floorf(playerZ));
 
-    if (s_jobActive && !inWindow(s_jobSlot->cx - pcx, s_jobSlot->cz - pcz)) abortJob();
+    if (s_jobActive && s_jobServerWaiting) {
+        if (multiplayerTakeChunk(s_jobSlot->cx, s_jobSlot->cz, &s_jobSlot->blocks[0][0][0])) {
+            finishJob();
+        } else if (!multiplayerTransportOpen()) {
+            abortJob();
+        }
+    }
+
+    // Um pedido já enviado ao servidor não é cancelado: os dados ainda vão chegar.
+    if (s_jobActive && !s_jobServerWaiting && !inWindow(s_jobSlot->cx - pcx, s_jobSlot->cz - pcz)) abortJob();
 
     // Malha primeiro: é o que o jogador vê (e o que ele acabou de editar).
     if (rebuildOneBand(pcx, pcz, (int)playerY)) return;
@@ -331,6 +374,8 @@ void worldUpdate(float playerX, float playerY, float playerZ) {
         if (!pickMissing(pcx, pcz, tcx, tcz)) return;
         startJob(tcx, tcz);
     }
+    // No multiplayer não há o que gerar aqui: é só esperar o servidor.
+    if (!s_jobActive || s_jobServerWaiting) return;
 
     int jdist = cheb(s_jobSlot->cx - pcx, s_jobSlot->cz - pcz);
     // Os passos têm custos diferentes, então o limite por frame é de tempo, não de quantidade.

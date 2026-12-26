@@ -18,11 +18,18 @@ namespace {
 const int kPacketHello = 0x01;
 const int kPacketPlayer = 0x02;
 const int kPacketBlock = 0x03;
+const int kPacketWorldBlock = 0x04;
+const int kPacketWorldReady = 0x05;
+const int kPacketChunkRequest = 0x06;
 const int kPacketWelcome = 0x81;
 const int kPacketRemotePlayer = 0x82;
 const int kPacketRemoteBlock = 0x83;
 const int kPacketPlayerLeft = 0x84;
-const int kReceiveBufferSize = 512;
+const int kPacketRemoteWorldBlock = 0x85;
+const int kPacketChunkData = 0x86;
+const int kReceiveBufferSize = 1024;
+const int kChunkByteCount = CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE;
+const int kChunkSegmentBytes = 256;
 
 // Diagnóstico: mostra na tela em qual etapa a conexão está / parou.
 void step(const char* text) { iprintf("%s\n", text); }
@@ -33,6 +40,12 @@ uint8_t receiveBuffer[kReceiveBufferSize];
 int receiveLength = 0;
 int frameCounter = 0;
 MultiplayerPlayer remotePlayers[MULTIPLAYER_MAX_PLAYERS + 1] = {};
+uint8_t receivedChunk[kChunkByteCount];
+int requestedChunkX = 0;
+int requestedChunkZ = 0;
+int receivedChunkSegments = 0;
+bool chunkRequestPending = false;
+bool chunkResponseReady = false;
 
 int16_t readInt16(const uint8_t* data) {
     return static_cast<int16_t>(static_cast<uint16_t>(data[0]) |
@@ -59,6 +72,8 @@ int packetLength(uint8_t type) {
         case kPacketRemotePlayer: return 8;
         case kPacketRemoteBlock: return 5;
         case kPacketPlayerLeft: return 2;
+        case kPacketRemoteWorldBlock: return 7;
+        case kPacketChunkData: return 6 + kChunkSegmentBytes;
         default: return -1;
     }
 }
@@ -78,6 +93,9 @@ void disconnectSocket() {
     socketHandle = -1;
     assignedPlayerId = 0;
     receiveLength = 0;
+    chunkRequestPending = false;
+    chunkResponseReady = false;
+    receivedChunkSegments = 0;
     memset(remotePlayers, 0, sizeof(remotePlayers));
 }
 
@@ -97,9 +115,27 @@ void processPacket(const uint8_t* packet) {
     } else if (packet[0] == kPacketRemoteBlock) {
         // O protocolo usa coordenadas locais do chunk (0,0), que coincidem com as do mundo.
         // allowUnloaded: se o jogador estiver longe, a edição é aplicada quando o chunk carregar.
-        if (packet[1] < 16 && packet[2] < 128 && packet[3] < 16) {
+        if (packet[1] < 16 && packet[2] < CHUNK_HEIGHT && packet[3] < 16) {
             worldSetBlock(packet[1], packet[2], packet[3], packet[4], true);
         }
+    } else if (packet[0] == kPacketRemoteWorldBlock) {
+        const int x = readInt16(packet + 1);
+        const int y = packet[3];
+        const int z = readInt16(packet + 4);
+        if (y < CHUNK_HEIGHT) worldSetBlock(x, y, z, packet[6], true);
+    } else if (packet[0] == kPacketChunkData) {
+        const int chunkX = readInt16(packet + 1);
+        const int chunkZ = readInt16(packet + 3);
+        const int segment = packet[5];
+        if (!chunkRequestPending || chunkX != requestedChunkX || chunkZ != requestedChunkZ)
+            return;
+        if (segment != receivedChunkSegments || segment >= kChunkByteCount / kChunkSegmentBytes) {
+            disconnectSocket();
+            return;
+        }
+        memcpy(receivedChunk + segment * kChunkSegmentBytes, packet + 6, kChunkSegmentBytes);
+        if (++receivedChunkSegments == kChunkByteCount / kChunkSegmentBytes)
+            chunkResponseReady = true;
     } else if (packet[0] == kPacketPlayerLeft && id > 0 && id <= MULTIPLAYER_MAX_PLAYERS) {
         remotePlayers[id].active = false;
     }
@@ -107,7 +143,7 @@ void processPacket(const uint8_t* packet) {
 
 void receivePackets() {
     uint8_t incoming[256];
-    for (int attempt = 0; attempt < 4 && socketHandle >= 0; ++attempt) {
+    for (int attempt = 0; attempt < 16 && socketHandle >= 0; ++attempt) {
         fd_set readSet;
         FD_ZERO(&readSet);
         FD_SET(socketHandle, &readSet);
@@ -245,8 +281,16 @@ bool multiplayerInit() {
         receivePackets();
         swiWaitForVBlank();
     }
-    if (socketHandle < 0) step("ERRO: servidor recusou/fechou");
-    return socketHandle >= 0;
+    if (socketHandle < 0) {
+        step("ERRO: servidor recusou/fechou");
+        return false;
+    }
+    if (assignedPlayerId == 0) {
+        step("ERRO: timeout aguardando welcome");
+        disconnectSocket();
+        return false;
+    }
+    return true;
 }
 
 bool multiplayerConnected() {
@@ -259,6 +303,41 @@ bool multiplayerTransportOpen() {
 
 uint8_t multiplayerPlayerId() {
     return assignedPlayerId;
+}
+
+bool multiplayerRequestChunk(int chunkX, int chunkZ) {
+    if (!multiplayerConnected()) return false;
+    if (chunkRequestPending)
+        return requestedChunkX == chunkX && requestedChunkZ == chunkZ;
+    uint8_t packet[5] = {kPacketChunkRequest, 0, 0, 0, 0};
+    writeInt16(packet + 1, static_cast<int16_t>(chunkX));
+    writeInt16(packet + 3, static_cast<int16_t>(chunkZ));
+    requestedChunkX = chunkX;
+    requestedChunkZ = chunkZ;
+    receivedChunkSegments = 0;
+    chunkResponseReady = false;
+    chunkRequestPending = true;
+    if (!sendPacket(packet, sizeof(packet))) {
+        disconnectSocket();
+        return false;
+    }
+    return true;
+}
+
+bool multiplayerTakeChunk(int chunkX, int chunkZ, uint8_t* blocks) {
+    if (!chunkResponseReady || chunkX != requestedChunkX || chunkZ != requestedChunkZ)
+        return false;
+    memcpy(blocks, receivedChunk, kChunkByteCount);
+    chunkRequestPending = false;
+    chunkResponseReady = false;
+    receivedChunkSegments = 0;
+    return true;
+}
+
+void multiplayerWorldReady() {
+    if (!multiplayerConnected()) return;
+    const uint8_t packet = kPacketWorldReady;
+    if (!sendPacket(&packet, 1)) disconnectSocket();
 }
 
 void multiplayerUpdate(float x, float y, float z) {
@@ -277,9 +356,12 @@ void multiplayerUpdate(float x, float y, float z) {
     receivePackets();
 }
 
-void multiplayerSendBlock(uint8_t x, uint8_t y, uint8_t z, uint8_t block) {
+void multiplayerSendBlock(int x, int y, int z, uint8_t block) {
     if (socketHandle < 0) return;
-    const uint8_t packet[5] = {kPacketBlock, x, y, z, block};
+    if (x < -32768 || x > 32767 || y < 0 || y >= 128 || z < -32768 || z > 32767) return;
+    uint8_t packet[7] = {kPacketWorldBlock, 0, 0, static_cast<uint8_t>(y), 0, 0, block};
+    writeInt16(packet + 1, static_cast<int16_t>(x));
+    writeInt16(packet + 4, static_cast<int16_t>(z));
     if (!sendPacket(packet, sizeof(packet))) disconnectSocket();
 }
 

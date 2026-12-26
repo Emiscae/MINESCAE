@@ -47,33 +47,41 @@ u8 CubeFaces[] = {
 u32 uv[4];
 int s_tileX = 0, s_tileY = 0;
 
+// Recuo das UVs para dentro do tile, em 1/16 de texel. Sem ele, os pixels da borda
+// da face podem amostrar o tile vizinho do atlas. Se ainda aparecer, use 2 ou 4.
+const int UV_INSET = 1;
+
+// Coordenada (0 a 16 texels) dentro do tile, em t16, sem encostar na divisa.
+inline t16 tileCoord(int tile, int texel) {
+    int t = texel * 16;
+    if (t < UV_INSET) t = UV_INSET;
+    if (t > 16 * 16 - UV_INSET) t = 16 * 16 - UV_INSET;
+    return (t16)(tile * 16 * 16 + t);
+}
+
 void setTextureTile(uint8_t tileX, uint8_t tileY, uint8_t i)
 {
-    int u = tileX * 16;
-    int v = tileY * 16;
     s_tileX = tileX;
     s_tileY = tileY;
 
+    const t16 u0 = tileCoord(tileX, 0), u1 = tileCoord(tileX, 16);
+    const t16 v0 = tileCoord(tileY, 0), v1 = tileCoord(tileY, 16);
+
     switch(i){
         case 0:
-            uv[0] = TEXTURE_PACK(inttot16(u + 16), inttot16(v));
-            uv[1] = TEXTURE_PACK(inttot16(u + 16), inttot16(v + 16));
-            uv[2] = TEXTURE_PACK(inttot16(u), inttot16(v + 16));
-            uv[3] = TEXTURE_PACK(inttot16(u), inttot16(v));
-            break;
         case 5:
-            uv[0] = TEXTURE_PACK(inttot16(u + 16), inttot16(v));
-            uv[1] = TEXTURE_PACK(inttot16(u + 16), inttot16(v + 16));
-            uv[2] = TEXTURE_PACK(inttot16(u), inttot16(v + 16));
-            uv[3] = TEXTURE_PACK(inttot16(u), inttot16(v));
+            uv[0] = TEXTURE_PACK(u1, v0);
+            uv[1] = TEXTURE_PACK(u1, v1);
+            uv[2] = TEXTURE_PACK(u0, v1);
+            uv[3] = TEXTURE_PACK(u0, v0);
             break;
         default:
-            uv[0] = TEXTURE_PACK(inttot16(u), inttot16(v + 16));
-            uv[1] = TEXTURE_PACK(inttot16(u + 16), inttot16(v + 16));
-            uv[2] = TEXTURE_PACK(inttot16(u + 16), inttot16(v));
-            uv[3] = TEXTURE_PACK(inttot16(u), inttot16(v));
+            uv[0] = TEXTURE_PACK(u0, v1);
+            uv[1] = TEXTURE_PACK(u1, v1);
+            uv[2] = TEXTURE_PACK(u1, v0);
+            uv[3] = TEXTURE_PACK(u0, v0);
             break;
-        }
+    }
 }
 
 
@@ -342,7 +350,7 @@ u32 boxUv(int face, int px, int py, int pz) {
         case 3: u = 16 - px; v = 16 - py; break;
         default: u = pz; v = 16 - py; break;
     }
-    return TEXTURE_PACK(inttot16(s_tileX * 16 + u), inttot16(s_tileY * 16 + v));
+    return TEXTURE_PACK(tileCoord(s_tileX, u), tileCoord(s_tileY, v));
 }
 
 // Faces na borda do chunk olham para o chunk vizinho. Se ele ainda não foi gerado,

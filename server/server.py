@@ -2,9 +2,15 @@
 """MineDS relay with an optional remote block-state worker."""
 
 import argparse
+import ctypes
+import hashlib
+import os
 import socket
 import struct
+import subprocess
+import tempfile
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 try:
@@ -15,21 +21,39 @@ except ImportError:
 CLIENT_HELLO = 0x01
 CLIENT_PLAYER = 0x02
 CLIENT_BLOCK = 0x03
+CLIENT_WORLD_BLOCK = 0x04
+CLIENT_WORLD_READY = 0x05
+CLIENT_CHUNK_REQUEST = 0x06
 SERVER_WELCOME = 0x81
 SERVER_PLAYER = 0x82
 SERVER_BLOCK = 0x83
 SERVER_PLAYER_LEFT = 0x84
+SERVER_WORLD_BLOCK = 0x85
+SERVER_CHUNK_DATA = 0x86
+
+CHUNK_SIZE = 16
+CHUNK_HEIGHT = 256
+CHUNK_BYTES = CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE
+CHUNK_SEGMENT_BYTES = 256
+WORLD_SEED = 64315
 
 WORKER_SNAPSHOT = 0x01
 WORKER_SET_BLOCK = 0x02
 WORKER_SNAPSHOT_RESULT = 0x81
 WORKER_SET_BLOCK_RESULT = 0x82
+WORKER_WORLD_SNAPSHOT = 0x03
+WORKER_WORLD_SET = 0x04
+WORKER_WORLD_SNAPSHOT_RESULT = 0x83
+WORKER_WORLD_SET_RESULT = 0x84
 MAX_WORKER_MESSAGE = 1_000_000
 
 CLIENT_PACKET_LENGTHS = {
     CLIENT_HELLO: 1,
     CLIENT_PLAYER: 7,
     CLIENT_BLOCK: 5,
+    CLIENT_WORLD_BLOCK: 7,
+    CLIENT_WORLD_READY: 1,
+    CLIENT_CHUNK_REQUEST: 5,
 }
 
 
@@ -71,6 +95,69 @@ def _recv_worker_message(connection):
     return _recv_exact(connection, length)
 
 
+class HostChunkGenerator:
+    def __init__(self, seed=WORLD_SEED):
+        self.seed = seed
+        self._lock = threading.Lock()
+        self._library = None
+
+    def _load_library(self):
+        if self._library is not None:
+            return self._library
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        sources = [
+            os.path.join(root, "server", "chunk_generator.cpp"),
+            os.path.join(root, "source", "chunk.cpp"),
+            os.path.join(root, "source", "biome.cpp"),
+            os.path.join(root, "source", "noise.cpp"),
+            os.path.join(root, "source", "populate.cpp"),
+        ]
+        build_inputs = sources + [
+            os.path.join(root, "include", "chunk.h"),
+            os.path.join(root, "include", "biome.h"),
+            os.path.join(root, "include", "noise.h"),
+            os.path.join(root, "include", "blocks.h"),
+            os.path.join(root, "source", "terrain.h"),
+        ]
+        digest = hashlib.sha256()
+        for path in build_inputs:
+            with open(path, "rb") as source:
+                digest.update(source.read())
+        library_path = os.path.join(tempfile.gettempdir(), f"mineds-chunks-{digest.hexdigest()[:16]}.so")
+        if not os.path.exists(library_path):
+            output_fd, temporary_library = tempfile.mkstemp(prefix="mineds-chunks-", suffix=".so")
+            os.close(output_fd)
+            command = [
+                "g++", "-std=c++11", "-O2", "-shared", "-fPIC",
+                f"-I{os.path.join(root, 'include')}",
+                f"-I{os.path.join(root, 'source')}",
+                *sources, "-o", temporary_library,
+            ]
+            try:
+                subprocess.run(command, check=True, capture_output=True, text=True)
+                os.replace(temporary_library, library_path)
+            finally:
+                if os.path.exists(temporary_library):
+                    os.unlink(temporary_library)
+        library = ctypes.CDLL(library_path)
+        library.mineds_chunk_init.argtypes = [ctypes.c_uint64]
+        library.mineds_chunk_init.restype = None
+        library.mineds_generate_chunk.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint8),
+        ]
+        library.mineds_generate_chunk.restype = None
+        library.mineds_chunk_init(self.seed)
+        self._library = library
+        return library
+
+    def generate(self, chunk_x, chunk_z):
+        with self._lock:
+            library = self._load_library()
+            output = (ctypes.c_uint8 * CHUNK_BYTES)()
+            library.mineds_generate_chunk(chunk_x, chunk_z, output)
+            return bytes(output)
+
+
 class BlockStoreClient:
     def __init__(self, host, port):
         self.host = host
@@ -93,7 +180,7 @@ class BlockStoreClient:
         blocks = {}
         for offset in range(3, len(response), 4):
             x, y, z, block = response[offset:offset + 4]
-            if x >= 16 or y >= 128 or z >= 16:
+            if x >= 16 or y >= CHUNK_HEIGHT or z >= 16:
                 raise ValueError("block worker returned an out-of-range block")
             blocks[(x, y, z)] = (x, y, z, block)
         return blocks
@@ -105,6 +192,30 @@ class BlockStoreClient:
         if response[1] != 1:
             return None
         return tuple(response[2:])
+
+    def snapshot_world(self):
+        response = self._request(bytes((WORKER_WORLD_SNAPSHOT,)))
+        if len(response) < 3 or response[0] != WORKER_WORLD_SNAPSHOT_RESULT:
+            raise ValueError("invalid global block worker snapshot response")
+        count = struct.unpack_from("<H", response, 1)[0]
+        if len(response) != 3 + count * 6:
+            raise ValueError("invalid global block worker snapshot size")
+        blocks = {}
+        for offset in range(3, len(response), 6):
+            x, y, z, block = struct.unpack_from("<hBhB", response, offset)
+            blocks[(x, y, z)] = (x, y, z, block)
+        return blocks
+
+    def set_block_world(self, block):
+        x, y, z, block_type = block
+        response = self._request(
+            bytes((WORKER_WORLD_SET,)) + struct.pack("<hBhB", x, y, z, block_type)
+        )
+        if len(response) != 8 or response[0] != WORKER_WORLD_SET_RESULT:
+            raise ValueError("invalid global block worker update response")
+        if response[1] != 1:
+            return None
+        return struct.unpack_from("<hBhB", response, 2)
 
     def close(self):
         try:
@@ -169,9 +280,17 @@ class BlockWorkerServer:
                     for block in blocks:
                         payload.extend(block)
                     _send_worker_message(connection, payload)
+                elif request == bytes((WORKER_WORLD_SNAPSHOT,)):
+                    with self._lock:
+                        blocks = list(self._blocks.values())
+                    payload = bytearray((WORKER_WORLD_SNAPSHOT_RESULT,))
+                    payload.extend(struct.pack("<H", len(blocks)))
+                    for x, y, z, block in blocks:
+                        payload.extend(struct.pack("<hBhB", x, y, z, block))
+                    _send_worker_message(connection, payload)
                 elif len(request) == 5 and request[0] == WORKER_SET_BLOCK:
                     x, y, z, block = request[1:]
-                    accepted = x < 16 and y < 128 and z < 16
+                    accepted = x < 16 and y < CHUNK_HEIGHT and z < 16
                     if accepted:
                         with self._lock:
                             self._blocks[(x, y, z)] = (x, y, z, block)
@@ -192,6 +311,16 @@ class BlockWorkerServer:
                         )
                     response = bytes((WORKER_SET_BLOCK_RESULT, int(accepted), x, y, z, block))
                     _send_worker_message(connection, response)
+                elif len(request) == 7 and request[0] == WORKER_WORLD_SET:
+                    x, y, z, block = struct.unpack_from("<hBhB", request, 1)
+                    accepted = 0 <= y < CHUNK_HEIGHT
+                    if accepted:
+                        with self._lock:
+                            self._blocks[(x, y, z)] = (x, y, z, block)
+                    response = bytes((WORKER_WORLD_SET_RESULT, int(accepted))) + struct.pack(
+                        "<hBhB", x, y, z, block
+                    )
+                    _send_worker_message(connection, response)
                 else:
                     raise ValueError("invalid worker request")
         except (EOFError, OSError, ValueError) as error:
@@ -207,11 +336,14 @@ class Peer:
     connection: socket.socket
     address: tuple
     send_lock: threading.Lock = field(default_factory=threading.Lock)
+    ready: bool = False
+    world_protocol: bool = False
 
 
 class RelayServer:
     def __init__(self, host="0.0.0.0", port=4242, max_players=8,
-                 blocks_host=None, blocks_port=4243, position_interval=5):
+                 blocks_host=None, blocks_port=4243, position_interval=5,
+                 seed=WORLD_SEED):
         self.host = host
         self.port = port
         self.max_players = max(1, min(max_players, 8))
@@ -222,6 +354,10 @@ class RelayServer:
         self._blocks_host = blocks_host
         self._blocks_port = blocks_port
         self._position_interval = max(0.1, position_interval)
+        self.seed = seed
+        self._chunk_generator = HostChunkGenerator(seed)
+        self._generated_chunks = OrderedDict()
+        self._chunk_cache_lock = threading.Lock()
         self._block_store = None
         self._listener = None
         self._stopping = threading.Event()
@@ -232,7 +368,7 @@ class RelayServer:
         if self._blocks_host:
             self._block_store = DistributedBlockStoreClient(self._blocks_host, self._blocks_port)
             try:
-                self._blocks = self._block_store.snapshot()
+                self._blocks = self._block_store.snapshot_world()
             except (EOFError, OSError, ValueError) as error:
                 self._blocks = {}
                 print(f"Block worker unavailable at startup; coordinator is retrying: {error}", flush=True)
@@ -316,14 +452,6 @@ class RelayServer:
             peer.send_lock.acquire()
             self._clients[player_id] = peer
             initial_packets = [bytes((SERVER_WELCOME, player_id))]
-            initial_packets.extend(
-                struct.pack("<BBhhh", SERVER_PLAYER, existing_id, *position)
-                for existing_id, position in sorted(self._positions.items())
-            )
-            initial_packets.extend(
-                bytes((SERVER_BLOCK, *block))
-                for block in self._blocks.values()
-            )
         try:
             for packet in initial_packets:
                 connection.sendall(packet)
@@ -331,6 +459,29 @@ class RelayServer:
             peer.send_lock.release()
         print(f"Player {player_id} connected from {address[0]}:{address[1]}", flush=True)
         return peer
+
+    def _ready_peer(self, peer, world_protocol):
+        with self._lock:
+            if self._clients.get(peer.player_id) is not peer or peer.ready:
+                return
+            peer.ready = True
+            peer.world_protocol = world_protocol
+            peer.send_lock.acquire()
+            packets = [
+                struct.pack("<BBhhh", SERVER_PLAYER, existing_id, *position)
+                for existing_id, position in sorted(self._positions.items())
+                if existing_id != peer.player_id
+            ]
+            for x, y, z, block in self._blocks.values():
+                if world_protocol:
+                    packets.append(bytes((SERVER_WORLD_BLOCK,)) + struct.pack("<hBhB", x, y, z, block))
+                elif 0 <= x < 16 and 0 <= z < 16:
+                    packets.append(bytes((SERVER_BLOCK, x, y, z, block)))
+        try:
+            for packet in packets:
+                peer.connection.sendall(packet)
+        finally:
+            peer.send_lock.release()
 
     def _unregister(self, peer):
         with self._lock:
@@ -363,37 +514,87 @@ class RelayServer:
                 if self._clients.get(peer.player_id) is not peer:
                     return
                 self._positions[peer.player_id] = position
-                recipients = [client for client in self._clients.values() if client is not peer]
+                recipients = [client for client in self._clients.values() if client is not peer and client.ready]
             self._broadcast_to(recipients, update)
         elif packet_type == CLIENT_BLOCK:
             x, y, z, block = packet[1:]
-            if x >= 16 or y >= 128 or z >= 16:
+            if x >= 16 or y >= CHUNK_HEIGHT or z >= 16:
                 return
-            if self._block_store is not None:
-                fallback = False
-                try:
+            self._handle_block_edit(peer, x, y, z, block, world_protocol=False)
+        elif packet_type == CLIENT_WORLD_BLOCK:
+            x, y, z, block = struct.unpack_from("<hBhB", packet, 1)
+            if y >= CHUNK_HEIGHT:
+                return
+            self._handle_block_edit(peer, x, y, z, block, world_protocol=True)
+        elif packet_type == CLIENT_WORLD_READY:
+            self._ready_peer(peer, True)
+        elif packet_type == CLIENT_CHUNK_REQUEST:
+            chunk_x, chunk_z = struct.unpack_from("<hh", packet, 1)
+            peer.world_protocol = True
+            self._send_chunk(peer, chunk_x, chunk_z)
+
+    def _send_chunk(self, peer, chunk_x, chunk_z):
+        key = (chunk_x, chunk_z)
+        with self._chunk_cache_lock:
+            blocks = self._generated_chunks.get(key)
+            if blocks is None:
+                blocks = self._chunk_generator.generate(chunk_x, chunk_z)
+                self._generated_chunks[key] = blocks
+                if len(self._generated_chunks) > 64:
+                    self._generated_chunks.popitem(last=False)
+            else:
+                self._generated_chunks.move_to_end(key)
+            blocks = bytearray(blocks)
+
+        with self._lock:
+            edits = [edit for edit in self._blocks.values()
+                     if (edit[0] >> 4) == chunk_x and (edit[2] >> 4) == chunk_z]
+        for x, y, z, block in edits:
+            blocks[((x & 15) * CHUNK_HEIGHT + y) * CHUNK_SIZE + (z & 15)] = block
+
+        with peer.send_lock:
+            for segment in range(CHUNK_BYTES // CHUNK_SEGMENT_BYTES):
+                start = segment * CHUNK_SEGMENT_BYTES
+                packet = (
+                    bytes((SERVER_CHUNK_DATA,))
+                    + struct.pack("<hhB", chunk_x, chunk_z, segment)
+                    + blocks[start:start + CHUNK_SEGMENT_BYTES]
+                )
+                peer.connection.sendall(packet)
+
+    def _handle_block_edit(self, peer, x, y, z, block, world_protocol):
+        if not peer.ready:
+            if peer.connection is not None:
+                self._ready_peer(peer, world_protocol)
+        if self._block_store is not None:
+            fallback = False
+            try:
+                if world_protocol or not hasattr(self._block_store, "set_block"):
+                    result = self._block_store.set_block_world((x, y, z, block))
+                else:
                     result = self._block_store.set_block((x, y, z, block))
-                except (EOFError, OSError, ValueError) as error:
-                    print(f"Block worker request failed: {error}", flush=True)
-                    print("Coordinator is applying this block edit locally", flush=True)
-                    result = (x, y, z, block)
-                    fallback = True
-                if result is None:
-                    return
-                x, y, z, block = result
-                if fallback:
-                    action = "quebrado" if block == 0 else f"colocado tipo {block}"
-                    print(
-                        f"EVENTO DE BLOCO (coordenador): {action} em ({x}, {y}, {z})",
-                        flush=True,
-                    )
-            update = bytes((SERVER_BLOCK, x, y, z, block))
-            with self._lock:
-                if self._clients.get(peer.player_id) is not peer:
-                    return
-                self._blocks[(x, y, z)] = (x, y, z, block)
-                recipients = [client for client in self._clients.values() if client is not peer]
-            self._broadcast_to(recipients, update)
+            except (EOFError, OSError, ValueError) as error:
+                print(f"Block worker request failed: {error}", flush=True)
+                print("Coordinator is applying this block edit locally", flush=True)
+                result = (x, y, z, block)
+                fallback = True
+            if result is None:
+                return
+            x, y, z, block = result
+            if fallback:
+                action = "quebrado" if block == 0 else f"colocado tipo {block}"
+                print(f"EVENTO DE BLOCO (coordenador): {action} em ({x}, {y}, {z})", flush=True)
+        update = bytes((SERVER_WORLD_BLOCK,)) + struct.pack("<hBhB", x, y, z, block)
+        legacy_update = bytes((SERVER_BLOCK, x, y, z, block)) if 0 <= x < 16 and 0 <= z < 16 else None
+        with self._lock:
+            if self._clients.get(peer.player_id) is not peer:
+                return
+            self._blocks[(x, y, z)] = (x, y, z, block)
+            recipients = [client for client in self._clients.values() if client is not peer and client.ready]
+        for recipient in recipients:
+            packet = update if recipient.world_protocol else legacy_update
+            if packet is not None:
+                self._broadcast_to([recipient], packet)
 
     def _handle_connection(self, connection, address):
         peer = None
@@ -423,6 +624,13 @@ class RelayServer:
                 buffer.extend(data)
                 packets, buffer = extract_packets(buffer)
                 for packet in packets:
+                    if (packet[0] == CLIENT_PLAYER and not peer.ready and
+                            not peer.world_protocol):
+                        self._ready_peer(peer, False)
+                    elif packet[0] == CLIENT_BLOCK and not peer.ready:
+                        self._ready_peer(peer, False)
+                    elif packet[0] == CLIENT_WORLD_BLOCK and not peer.ready:
+                        self._ready_peer(peer, True)
                     if packet[0] != CLIENT_HELLO:
                         self._handle_packet(peer, packet)
         except socket.timeout:

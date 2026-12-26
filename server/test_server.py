@@ -7,9 +7,19 @@ from server import (
     CLIENT_BLOCK,
     CLIENT_HELLO,
     CLIENT_PLAYER,
+    CLIENT_WORLD_BLOCK,
+    CLIENT_WORLD_READY,
+    CLIENT_CHUNK_REQUEST,
+    CHUNK_BYTES,
+    CHUNK_HEIGHT,
+    CHUNK_SEGMENT_BYTES,
+    HostChunkGenerator,
     SERVER_BLOCK,
+    SERVER_CHUNK_DATA,
     SERVER_PLAYER,
     SERVER_WELCOME,
+    SERVER_WORLD_BLOCK,
+    Peer,
     RelayServer,
     extract_packets,
 )
@@ -26,6 +36,14 @@ def receive_exact(connection, length):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_native_chunk_generator_is_repeatable(self):
+        generator = HostChunkGenerator()
+        first = generator.generate(0, 0)
+        second = generator.generate(0, 0)
+        self.assertEqual(len(first), CHUNK_BYTES)
+        self.assertTrue(any(first))
+        self.assertEqual(first, second)
+
     def test_extract_packets_keeps_incomplete_frame(self):
         packets, remainder = extract_packets(bytearray((CLIENT_HELLO, CLIENT_PLAYER, 1, 2)))
         self.assertEqual(packets, [bytes((CLIENT_HELLO,))])
@@ -41,6 +59,23 @@ class ProtocolTests(unittest.TestCase):
     def test_extract_packets_rejects_unknown_type(self):
         with self.assertRaises(ValueError):
             extract_packets(bytearray((0xff,)))
+
+    def test_world_client_waits_for_explicit_ready_before_snapshot(self):
+        class SinkConnection:
+            def sendall(self, packet):
+                pass
+
+        server = RelayServer()
+        peer = Peer(1, SinkConnection(), ("127.0.0.1", 1), world_protocol=True)
+        server._clients[peer.player_id] = peer
+        server._handle_packet(peer, bytes((CLIENT_PLAYER,)) + struct.pack("<hhh", 100, 200, 300))
+
+        self.assertFalse(peer.ready)
+        self.assertEqual(server._positions[peer.player_id], (100, 200, 300))
+
+        server._handle_packet(peer, bytes((CLIENT_WORLD_READY,)))
+        self.assertTrue(peer.ready)
+        self.assertTrue(peer.world_protocol)
 
 
 class RelayIntegrationTests(unittest.TestCase):
@@ -64,6 +99,7 @@ class RelayIntegrationTests(unittest.TestCase):
         client.sendall(bytes((CLIENT_HELLO,)))
         header = receive_exact(client, 2)
         self.assertEqual(header[0], SERVER_WELCOME)
+        client.sendall(bytes((CLIENT_WORLD_READY,)))
         return client, header[1]
 
     def test_players_and_block_edits_reach_late_joiner(self):
@@ -76,7 +112,46 @@ class RelayIntegrationTests(unittest.TestCase):
         player = receive_exact(second, 8)
         self.assertEqual(player[0:2], bytes((SERVER_PLAYER, first_id)))
         self.assertEqual(struct.unpack_from("<hhh", player, 2), (100, 6500, 500))
-        self.assertEqual(receive_exact(second, 5), bytes((SERVER_BLOCK, 4, 63, 5, 3)))
+        self.assertEqual(receive_exact(second, 7), bytes((SERVER_WORLD_BLOCK, 4, 0, 63, 5, 0, 3)))
+
+    def test_global_block_edits_reach_peers_and_late_joiners(self):
+        first, _ = self.connect_player()
+        second, _ = self.connect_player()
+        edit = bytes((CLIENT_WORLD_BLOCK,)) + struct.pack("<hBhB", -19, 63, 34, 7)
+        first.sendall(edit)
+
+        expected = bytes((SERVER_WORLD_BLOCK,)) + struct.pack("<hBhB", -19, 63, 34, 7)
+        self.assertEqual(receive_exact(second, len(expected)), expected)
+
+        late_joiner, _ = self.connect_player()
+        self.assertEqual(receive_exact(late_joiner, len(expected)), expected)
+
+    def test_server_chunk_request_streams_segments_with_edits_applied(self):
+        class FakeGenerator:
+            def generate(self, chunk_x, chunk_z):
+                return bytes([1]) * CHUNK_BYTES
+
+        self.server._chunk_generator = FakeGenerator()
+        self.server._blocks[(-1, 255, -17)] = (-1, 255, -17, 9)
+        client = socket.create_connection(self.server.address, timeout=2)
+        client.settimeout(2)
+        self.clients.append(client)
+        client.sendall(bytes((CLIENT_HELLO,)))
+        self.assertEqual(receive_exact(client, 2)[0], SERVER_WELCOME)
+        chunk_x, chunk_z = -1, -2
+        client.sendall(bytes((CLIENT_CHUNK_REQUEST,)) + struct.pack("<hh", chunk_x, chunk_z))
+
+        generated = bytearray()
+        for segment in range(CHUNK_BYTES // CHUNK_SEGMENT_BYTES):
+            packet = receive_exact(client, 6 + CHUNK_SEGMENT_BYTES)
+            self.assertEqual(packet[0], SERVER_CHUNK_DATA)
+            self.assertEqual(struct.unpack_from("<hhB", packet, 1), (chunk_x, chunk_z, segment))
+            generated.extend(packet[6:])
+
+        edit_offset = ((15 * CHUNK_HEIGHT + 255) * 16) + 15
+        self.assertEqual(len(generated), CHUNK_BYTES)
+        self.assertEqual(generated[edit_offset], 9)
+        self.assertEqual(generated[edit_offset - 1], 1)
 
 
 if __name__ == "__main__":

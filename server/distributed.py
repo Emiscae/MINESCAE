@@ -15,6 +15,10 @@ LEGACY_SNAPSHOT = 0x01
 LEGACY_SET = 0x02
 LEGACY_SNAPSHOT_RESULT = 0x81
 LEGACY_SET_RESULT = 0x82
+WORLD_SNAPSHOT = 0x03
+WORLD_SET = 0x04
+WORLD_SNAPSHOT_RESULT = 0x83
+WORLD_SET_RESULT = 0x84
 MSG_REGISTER = "register"
 MSG_PING = "ping"
 MSG_SNAPSHOT_REQUEST = "snapshot_request"
@@ -80,7 +84,8 @@ class BlockEvent:
             raise ValueError("event id and origin are required")
         if self.timestamp < 0:
             raise ValueError("timestamp must be non-negative")
-        if not (0 <= self.x < 16 and 0 <= self.y < 128 and 0 <= self.z < 16):
+        if not (-32768 <= self.x <= 32767 and 0 <= self.y < 256 and
+            -32768 <= self.z <= 32767):
             raise ValueError("block coordinates are out of range")
         if not 0 <= self.block <= 255:
             raise ValueError("invalid block type")
@@ -247,7 +252,7 @@ class DistributedBlockStoreClient:
         blocks = {}
         for offset in range(3, len(response), 4):
             x, y, z, block = response[offset:offset + 4]
-            if x >= 16 or y >= 128 or z >= 16:
+            if x >= 16 or y >= 256 or z >= 16:
                 raise ValueError("block worker returned an out-of-range block")
             blocks[(x, y, z)] = (x, y, z, block)
         return blocks
@@ -259,6 +264,28 @@ class DistributedBlockStoreClient:
         if response[1] != 1:
             return None
         return tuple(response[2:])
+
+    def snapshot_world(self) -> Dict:
+        response = self._request(bytes((WORLD_SNAPSHOT,)))
+        if len(response) < 3 or response[0] != WORLD_SNAPSHOT_RESULT:
+            raise ValueError("invalid global block snapshot response")
+        count = struct.unpack_from("<H", response, 1)[0]
+        if len(response) != 3 + count * 6:
+            raise ValueError("invalid global block snapshot size")
+        blocks = {}
+        for offset in range(3, len(response), 6):
+            x, y, z, block = struct.unpack_from("<hBhB", response, offset)
+            blocks[(x, y, z)] = (x, y, z, block)
+        return blocks
+
+    def set_block_world(self, block: Tuple[int, int, int, int]) -> Optional[Tuple[int, int, int, int]]:
+        x, y, z, block_type = block
+        response = self._request(bytes((WORLD_SET,)) + struct.pack("<hBhB", x, y, z, block_type))
+        if len(response) != 8 or response[0] != WORLD_SET_RESULT:
+            raise ValueError("invalid global block update response")
+        if response[1] != 1:
+            return None
+        return struct.unpack_from("<hBhB", response, 2)
 
 
 class DistributedBlockWorkerServer:
@@ -397,6 +424,8 @@ class DistributedBlockWorkerServer:
 
                 if request and request[0] in (LEGACY_SNAPSHOT, LEGACY_SET):
                     connection.settimeout(None)
+                if request and request[0] in (WORLD_SNAPSHOT, WORLD_SET):
+                    connection.settimeout(None)
 
                 if len(request) == 1 and request[0] == LEGACY_SNAPSHOT:
                     blocks = list(self.store.blocks().values())
@@ -409,7 +438,7 @@ class DistributedBlockWorkerServer:
 
                 if len(request) == 5 and request[0] == LEGACY_SET:
                     x, y, z, block = request[1:]
-                    accepted = x < 16 and y < 128 and z < 16
+                    accepted = x < 16 and y < 256 and z < 16
                     if accepted:
                         if self.role != "leader":
                             accepted = False
@@ -423,10 +452,45 @@ class DistributedBlockWorkerServer:
                                         f"EVENTO DE BLOCO: {action} em ({x}, {y}, {z})",
                                         flush=True,
                                     )
-                                    accepted = self.replicate_event(event)
+                                    if not self.replicate_event(event):
+                                        print("Bloco gravado no líder; replicação pendente", flush=True)
+                                    accepted = True
                                 else:
                                     accepted = True
                     response = bytes((LEGACY_SET_RESULT, int(accepted), x, y, z, block))
+                    connection.sendall(struct.pack("!I", len(response)) + response)
+                    continue
+
+                if len(request) == 1 and request[0] == WORLD_SNAPSHOT:
+                    blocks = list(self.store.blocks().values())
+                    payload = bytearray((WORLD_SNAPSHOT_RESULT,))
+                    payload.extend(struct.pack("<H", len(blocks)))
+                    for x, y, z, block in blocks:
+                        payload.extend(struct.pack("<hBhB", x, y, z, block))
+                    connection.sendall(struct.pack("!I", len(payload)) + payload)
+                    continue
+
+                if len(request) == 7 and request[0] == WORLD_SET:
+                    x, y, z, block = struct.unpack_from("<hBhB", request, 1)
+                    accepted = 0 <= y < 256
+                    if accepted:
+                        if self.role != "leader":
+                            accepted = False
+                        else:
+                            with self._lock:
+                                event = self.make_event(x, y, z, block)
+                                applied = self.store.apply(event)
+                                if applied:
+                                    action = "quebrado" if block == 0 else f"colocado tipo {block}"
+                                    print(
+                                        f"EVENTO DE BLOCO: {action} em ({x}, {y}, {z})",
+                                        flush=True,
+                                    )
+                                    if not self.replicate_event(event):
+                                        print("Bloco gravado no líder; replicação pendente", flush=True)
+                    response = bytes((WORLD_SET_RESULT, int(accepted))) + struct.pack(
+                        "<hBhB", x, y, z, block
+                    )
                     connection.sendall(struct.pack("!I", len(response)) + response)
                     continue
 
@@ -445,6 +509,8 @@ class DistributedBlockWorkerServer:
                                               "node_id": self.node_id,
                                               "lamport": self.clock.value,
                                               "events": self.store.events()})
+                elif op == "snapshot_applied":
+                    send_message(connection, {"op": "snapshot_ack", "node_id": self.node_id})
                 elif op == MSG_REPLICATE_EVENT:
                     if self.role != "replica":
                         send_message(connection, {"op": MSG_EVENT_ACK, "event_id": "",

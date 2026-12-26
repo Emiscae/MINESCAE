@@ -29,10 +29,16 @@
 
 static_assert(WORLD_MESH_RADIUS < WORLD_LOAD_RADIUS, "WORLD_MESH_RADIUS deve ser menor que WORLD_LOAD_RADIUS");
 
-void worldInit(uint64_t seed);
+// Com serverChunks = true (multiplayer) as chunks vêm SOMENTE do servidor: se a
+// conexão cair, nada é gerado no DS.
+void worldInit(uint64_t seed, bool serverChunks = false);
+
+// true no multiplayer depois que a conexão caiu.
+bool worldConnectionLost();
 
 // Gera (bloqueante) o chunk (cx, cz) e monta a malha dele. Use uma vez no início, no spawn.
-void worldPreload(int cx, int cz);
+// Retorna false se o chunk não chegou porque a conexão caiu.
+bool worldPreload(int cx, int cz);
 
 // Chamar uma vez por frame, depois de mover o jogador. Faz um pouco de trabalho
 // (gerar chunk ou montar uma faixa de malha) e libera chunks que saíram da janela.

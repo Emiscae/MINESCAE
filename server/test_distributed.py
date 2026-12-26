@@ -129,6 +129,50 @@ class ReplicationTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_global_coordinates_round_trip_through_worker(self):
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        path = os.path.join(self.directory.name, "worker-world.sqlite3")
+        worker = DistributedBlockWorkerServer(
+            host="127.0.0.1", port=port, node_id="worker-world", role="leader",
+            db_path=path, timeout=1.0,
+        )
+        self.start_worker(worker)
+        time.sleep(0.05)
+        client = DistributedBlockStoreClient("127.0.0.1", port, timeout=1.0)
+        block = (-19, 255, 34, 7)
+        try:
+            self.assertEqual(client.set_block_world(block), block)
+            self.assertEqual(client.snapshot_world(), {block[:3]: block})
+        finally:
+            client.close()
+
+    def test_leader_commit_is_accepted_when_replica_is_unavailable(self):
+        probe_worker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe_worker.bind(("127.0.0.1", 0))
+        worker_port = probe_worker.getsockname()[1]
+        probe_worker.close()
+        probe_replica = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe_replica.bind(("127.0.0.1", 0))
+        replica_port = probe_replica.getsockname()[1]
+        probe_replica.close()
+        worker = DistributedBlockWorkerServer(
+            host="127.0.0.1", port=worker_port, node_id="worker-commit", role="leader",
+            db_path=os.path.join(self.directory.name, "worker-commit.sqlite3"),
+            replicas=[f"127.0.0.1:{replica_port}"], timeout=0.2,
+        )
+        self.start_worker(worker)
+        time.sleep(0.05)
+        client = DistributedBlockStoreClient("127.0.0.1", worker_port, timeout=1.0)
+        block = (-27, 70, 18, 4)
+        try:
+            self.assertEqual(client.set_block_world(block), block)
+            self.assertEqual(client.snapshot_world(), {block[:3]: block})
+        finally:
+            client.close()
+
     def test_real_tcp_replication_and_snapshot_recovery(self):
         def free_port():
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
