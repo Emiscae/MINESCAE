@@ -20,6 +20,27 @@ enum BlockID : uint8_t {
     BLOCK_ID_END
 };
 
+// Água: WATER (9) é a fonte. 200..206 = corrente de nível 1..7, 207 = caindo.
+#define WATER_FLOW_BASE 200
+inline bool blockIsWater(uint8_t b) { return b == WATER || (b >= WATER_FLOW_BASE && b <= WATER_FLOW_BASE + 7); }
+inline int waterLevel(uint8_t b) { return b == WATER ? 0 : b - WATER_FLOW_BASE + 1; }   // 8 = caindo
+inline uint8_t waterBlock(int level) {
+    return (uint8_t)(level <= 0 ? WATER : WATER_FLOW_BASE + (level > 8 ? 8 : level) - 1);
+}
+
+// Lava: LAVA é a fonte. 208..214 = corrente de nível 1..7, 215 = caindo.
+#define LAVA_FLOW_BASE 208
+inline bool blockIsLava(uint8_t b) { return b == LAVA || (b >= LAVA_FLOW_BASE && b <= LAVA_FLOW_BASE + 7); }
+inline bool blockIsLiquid(uint8_t b) { return blockIsWater(b) || blockIsLava(b); }
+// kind = WATER ou LAVA.
+inline int liquidLevel(uint8_t b) {
+    return (b == WATER || b == LAVA) ? 0 : b - (blockIsWater(b) ? WATER_FLOW_BASE : LAVA_FLOW_BASE) + 1;
+}
+inline uint8_t liquidBlock(uint8_t kind, int level) {
+    if (level <= 0) return kind;
+    return (uint8_t)((kind == WATER ? WATER_FLOW_BASE : LAVA_FLOW_BASE) + (level > 8 ? 8 : level) - 1);
+}
+
 inline bool blockIsPlant(uint8_t b) {
     return (b >= TALL_GRASS && b <= SUGAR_CANE) || b == FERN || (b >= OAK_SAPLING && b <= WHEAT);
 }
@@ -30,7 +51,7 @@ inline bool blockIsAttachment(uint8_t b) {
 }
 // Blocos que o jogador atravessa.
 inline bool blockIsPassable(uint8_t b) {
-    return b == AIR || b == COBWEB || b == SNOW_LAYER || b == LADDER || blockIsPlant(b) || blockIsAttachment(b);
+    return b == AIR || blockIsLiquid(b) || b == COBWEB || b == SNOW_LAYER || b == LADDER || blockIsPlant(b) || blockIsAttachment(b);
 }
 // Blocos que não ocupam o cubo inteiro (nunca escondem a face do vizinho).
 inline bool blockIsPartial(uint8_t b) { return b == SNOW_LAYER || (b >= STONE_SLAB && b <= REDSTONE_WIRE); }

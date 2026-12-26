@@ -23,6 +23,19 @@
 #ifndef WORLD_GEN_MS_NORMAL
 #define WORLD_GEN_MS_NORMAL 4
 #endif
+// Tempo máximo de iluminação por frame, em milissegundos.
+#ifndef WORLD_LIGHT_MS
+#define WORLD_LIGHT_MS 4
+#endif
+
+// Malha e líquidos: não começam um novo pedaço depois deste tempo no frame.
+#ifndef WORLD_MESH_MS
+#define WORLD_MESH_MS 6
+#endif
+#ifndef WORLD_LIQUID_MS
+#define WORLD_LIQUID_MS 3
+#endif
+
 #ifndef WORLD_GEN_MS_URGENT
 #define WORLD_GEN_MS_URGENT 7
 #endif
@@ -66,6 +79,10 @@ bool worldIsSolid(int x, int y, int z);
 // Retorna false se y é inválido ou se o chunk não está carregado e allowUnloaded é false.
 // Com allowUnloaded = true a edição é só registrada e aplicada quando o chunk for gerado.
 bool worldSetBlock(int x, int y, int z, uint8_t block, bool allowUnloaded = false);
+
+// Fluxo da água no offline (no multiplayer quem simula é o servidor).
+// Chamar uma vez por frame com o contador de vblanks.
+void worldTickWater(uint32_t vblanks);
 
 // Informações para debug na tela.
 int worldPendingChunkCount(float playerX, float playerZ);   // chunks da janela que ainda faltam gerar

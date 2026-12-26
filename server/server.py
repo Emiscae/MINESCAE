@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
@@ -95,6 +96,12 @@ def _recv_worker_message(connection):
     return _recv_exact(connection, length)
 
 
+WATER_GET = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
+WATER_SET = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
+WATER_DELAY = 0.25
+LAVA_DELAY = 1.5
+
+
 class HostChunkGenerator:
     def __init__(self, seed=WORLD_SEED):
         self.seed = seed
@@ -111,12 +118,14 @@ class HostChunkGenerator:
             os.path.join(root, "source", "biome.cpp"),
             os.path.join(root, "source", "noise.cpp"),
             os.path.join(root, "source", "populate.cpp"),
+            os.path.join(root, "source", "water.cpp"),
         ]
         build_inputs = sources + [
             os.path.join(root, "include", "chunk.h"),
             os.path.join(root, "include", "biome.h"),
             os.path.join(root, "include", "noise.h"),
             os.path.join(root, "include", "blocks.h"),
+            os.path.join(root, "include", "water.h"),
             os.path.join(root, "source", "terrain.h"),
         ]
         digest = hashlib.sha256()
@@ -146,9 +155,18 @@ class HostChunkGenerator:
             ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint8),
         ]
         library.mineds_generate_chunk.restype = None
+        library.mineds_water_tick.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, WATER_GET, WATER_SET,
+        ]
+        library.mineds_water_tick.restype = None
         library.mineds_chunk_init(self.seed)
         self._library = library
         return library
+
+    def water_tick(self, x, y, z, get, set_block):
+        with self._lock:
+            library = self._load_library()
+        library.mineds_water_tick(x, y, z, WATER_GET(get), WATER_SET(set_block))
 
     def generate(self, chunk_x, chunk_z):
         with self._lock:
@@ -359,6 +377,9 @@ class RelayServer:
         self._generated_chunks = OrderedDict()
         self._chunk_cache_lock = threading.Lock()
         self._block_store = None
+        self._water_queue = OrderedDict()  # (x, y, z) -> horário do próximo passo
+        self._lava_queue = OrderedDict()
+        self._water_lock = threading.RLock()
         self._listener = None
         self._stopping = threading.Event()
         self.ready = threading.Event()
@@ -387,6 +408,7 @@ class RelayServer:
         self.ready.set()
         print(f"MineDS server listening on {self.address[0]}:{self.address[1]}", flush=True)
         threading.Thread(target=self._report_positions, daemon=True).start()
+        threading.Thread(target=self._run_water, daemon=True).start()
 
         try:
             while not self._stopping.is_set():
@@ -533,18 +555,85 @@ class RelayServer:
             peer.world_protocol = True
             self._send_chunk(peer, chunk_x, chunk_z)
 
-    def _send_chunk(self, peer, chunk_x, chunk_z):
-        key = (chunk_x, chunk_z)
+    def _chunk_blocks(self, key):
+        """Terreno gerado (sem edições), com cache."""
         with self._chunk_cache_lock:
             blocks = self._generated_chunks.get(key)
             if blocks is None:
-                blocks = self._chunk_generator.generate(chunk_x, chunk_z)
+                blocks = self._chunk_generator.generate(*key)
                 self._generated_chunks[key] = blocks
                 if len(self._generated_chunks) > 64:
                     self._generated_chunks.popitem(last=False)
             else:
                 self._generated_chunks.move_to_end(key)
-            blocks = bytearray(blocks)
+            return blocks
+
+    def _get_block(self, x, y, z):
+        if not (0 <= y < CHUNK_HEIGHT and -32768 <= x <= 32767 and -32768 <= z <= 32767):
+            return -1
+        with self._lock:
+            edit = self._blocks.get((x, y, z))
+        if edit is not None:
+            return edit[3]
+        blocks = self._chunk_blocks((x >> 4, z >> 4))
+        return blocks[((x & 15) * CHUNK_HEIGHT + y) * CHUNK_SIZE + (z & 15)]
+
+    def _schedule_water(self, x, y, z):
+        """Uma mudança em (x, y, z) acorda o bloco e os 6 vizinhos."""
+        due = time.monotonic() + WATER_DELAY
+        with self._water_lock:
+            for dx, dy, dz in ((0, 0, 0), (-1, 0, 0), (1, 0, 0), (0, -1, 0),
+                               (0, 1, 0), (0, 0, -1), (0, 0, 1)):
+                self._water_queue.setdefault((x + dx, y + dy, z + dz), due)
+
+    def water_step(self, now):
+        changes = []
+
+        def set_block(x, y, z, block):
+            with self._lock:
+                self._blocks[(x, y, z)] = (x, y, z, block)
+            changes.append((x, y, z, block))
+            self._schedule_water(x, y, z)
+
+        with self._water_lock:
+            for queue, is_lava in ((self._water_queue, False), (self._lava_queue, True)):
+                for _ in range(256):
+                    if not queue:
+                        break
+                    position, due = next(iter(queue.items()))
+                    if due > now:
+                        break
+                    del queue[position]
+                    block = self._get_block(*position)
+                    lava = block == 41 or 208 <= block <= 215
+                    if is_lava and lava or not is_lava and (block == 9 or 200 <= block <= 207):
+                        self._chunk_generator.water_tick(*position, self._get_block, set_block)
+                    elif lava and not is_lava:     # a lava é mais lenta: vai para a fila dela
+                        self._lava_queue.setdefault(position, due - WATER_DELAY + LAVA_DELAY)
+
+        if changes:
+            with self._lock:
+                peers = [peer for peer in self._clients.values() if peer.ready and peer.world_protocol]
+                # Envia o valor mais novo, caso um jogador tenha editado nesse meio tempo.
+                latest = [self._blocks[change[:3]] for change in changes]
+            data = b"".join(bytes((SERVER_WORLD_BLOCK,)) + struct.pack("<hBhB", *edit) for edit in latest)
+            self._broadcast_to(peers, data)
+        for change in changes:
+            if self._block_store is not None:
+                try:
+                    self._block_store.set_block_world(change)
+                except (EOFError, OSError, ValueError) as error:
+                    print(f"Block worker request failed: {error}", flush=True)
+
+    def _run_water(self):
+        while not self._stopping.wait(0.05):
+            try:
+                self.water_step(time.monotonic())
+            except (OSError, subprocess.CalledProcessError) as error:
+                print(f"Water simulation failed: {error}", flush=True)
+
+    def _send_chunk(self, peer, chunk_x, chunk_z):
+        blocks = bytearray(self._chunk_blocks((chunk_x, chunk_z)))
 
         with self._lock:
             edits = [edit for edit in self._blocks.values()
@@ -591,6 +680,7 @@ class RelayServer:
                 return
             self._blocks[(x, y, z)] = (x, y, z, block)
             recipients = [client for client in self._clients.values() if client is not peer and client.ready]
+        self._schedule_water(x, y, z)
         for recipient in recipients:
             packet = update if recipient.world_protocol else legacy_update
             if packet is not None:

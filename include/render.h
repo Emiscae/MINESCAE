@@ -26,6 +26,9 @@ struct ChunkNeighbors {
     ConstBlockData posX;
     ConstBlockData negZ;
     ConstBlockData posZ;
+    const uint8_t* light;          // luz do chunk (nullptr = tudo claro)
+    const uint8_t* sideLight[4];   // vizinhos -x, +x, -z, +z
+    ConstBlockData diag[4];     // (-x,-z), (+x,-z), (-x,+z), (+x,+z): inclinação dos líquidos
     // Visibilidade de cavernas: máscara do chunk e dos vizinhos (negX, posX, negZ, posZ).
     // own == nullptr desenha tudo (jogador debaixo da terra).
     const OpenMask* own;
@@ -42,7 +45,8 @@ inline bool blockIsCrossed(uint8_t block) { return block == COBWEB || blockIsPla
 
 // true se o bloco esconde a face do vizinho que encosta nele.
 inline bool blockOccludes(uint8_t block) {
-    return block != AIR && block != GLASS && block != CACTUS && !blockIsCrossed(block) && !blockIsPartial(block);
+    return block != AIR && block != GLASS && block != CACTUS && !blockIsCrossed(block) && !blockIsPartial(block)
+        && !blockIsLiquid(block);
 }
 
 // Câmera em ponto fixo, para descartar pedaços fora da tela.
@@ -61,7 +65,7 @@ void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CH
 void meshFree(ChunkMesh& mesh);
 void meshFreeBand(ChunkMesh& mesh, int band);
 void meshRebuildBand(ChunkMesh& mesh, ConstBlockData blocks, const ChunkNeighbors& neighbors,
-                     int originX, int originZ, int band);
+                     int originX, int originZ, int band, int quadrant);
 
 // Desenha as faixas [minBand, maxBand] do chunk cuja origem no mundo é (originX, 0, originZ).
 // Retorna false se o limite de polígonos/vértices do hardware foi atingido

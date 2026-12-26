@@ -390,7 +390,7 @@ bool caveStep(Job& j) {
         j.caveIndex++;
         return false;
     }
-    for (int scanned = 0; scanned < 24 && j.source < 17 * 17; scanned++) {
+    for (int scanned = 0; scanned < 8 && j.source < 17 * 17; scanned++) {
         const int sx = j.chunkX - 8 + j.source / 17, sz = j.chunkZ - 8 + j.source % 17;
         j.source++;
         const uint64_t mixed = (uint64_t)(int64_t)sx * (uint64_t)j.mulX +
@@ -526,19 +526,23 @@ void chunkGenBegin(int chunkX, int chunkZ, uint8_t blocks[CHUNK_SIZE][CHUNK_HEIG
     s_job.index = 0;
 }
 
+int chunkGenStage() {
+    return s_job.phase == PHASE_POPULATE ? 20 + terrain::populateStage() : (int)s_job.phase;
+}
+
 bool chunkGenStep() {
     Job& j = s_job;
 
     switch (j.phase) {
-        case PHASE_CLIMATE: {                         // 32 passos de 8 colunas
-            for (int n = j.index * 8; n < j.index * 8 + 8; n++) {
+        case PHASE_CLIMATE: {                         // 128 passos de 2 colunas
+            for (int n = j.index * 2; n < j.index * 2 + 2; n++) {
                 const int x = j.chunkX * 16 + n / 16, z = j.chunkZ * 16 + n % 16;
                 const Climate c = biomeClimate(x, z);
                 biomeRemember(x, z, c);
                 j.cold[n] = c.temperature < 0.5;
                 j.biome[n] = biomeFromClimate(c);
             }
-            if (++j.index >= 32) { j.phase = PHASE_COLUMNS; j.index = 0; }
+            if (++j.index >= 128) { j.phase = PHASE_COLUMNS; j.index = 0; }
             return false;
         }
 
@@ -550,8 +554,8 @@ bool chunkGenStep() {
             return false;
         }
 
-        case PHASE_FILL: {                            // 64 passos de 4 células
-            for (int n = 0; n < 4; n++, j.index++)
+        case PHASE_FILL: {                            // 128 passos de 2 células
+            for (int n = 0; n < 2; n++, j.index++)
                 fillCell(j, (j.index / 16) / 4, (j.index / 16) % 4, j.index % 16);
             if (j.index >= 256) { j.phase = PHASE_SURFACE_NOISE; j.index = 0; }
             return false;
@@ -576,8 +580,8 @@ bool chunkGenStep() {
             return false;
         }
 
-        case PHASE_SURFACE: {                         // 32 passos de 8 colunas
-            for (int n = 0; n < 8; n++, j.index++) surfaceColumn(j, j.index / 16, j.index % 16);
+        case PHASE_SURFACE: {                         // 64 passos de 4 colunas
+            for (int n = 0; n < 4; n++, j.index++) surfaceColumn(j, j.index / 16, j.index % 16);
             if (j.index >= 256) {
                 j.phase = PHASE_CAVES;
                 j.source = 0;

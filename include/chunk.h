@@ -18,6 +18,7 @@ void chunkGenBegin(int chunkX, int chunkZ, uint8_t blocks[CHUNK_SIZE][CHUNK_HEIG
 
 // Executa um passo. Retorna true quando o chunk terminou de ser gerado.
 bool chunkGenStep();
+int chunkGenStage();     // etapa atual, para o medidor (< 20 terreno, >= 20 decoração)
 
 // Atalho: gera o chunk inteiro de uma vez (bloqueante).
 void chunkGenerate(int chunkX, int chunkZ, uint8_t blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]);

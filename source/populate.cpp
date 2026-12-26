@@ -41,6 +41,9 @@ struct Populate {
     int treesLeft;
     LakePlan lake;
     int snowRow;
+    int sub;                 // posição dentro da etapa atual
+    int flowers, grass;
+    JavaRandom oreRand;      // sorteio separado dos minérios extras
 };
 
 Populate s;
@@ -637,7 +640,68 @@ void snowColumn(int lx, int lz) {
     if (c.temperature - (y - 64) / 64.0 * 0.3 < 0.5) s.blocks[lx][y][lz] = SNOW_LAYER;
 }
 
+struct VeinSet { uint8_t count, size, height, block; };
+const VeinSet SOIL_VEINS[] = { {20, 32, 128, DIRT}, {10, 32, 128, GRAVEL} };
+const VeinSet COAL_VEINS[] = { {20, 16, 128, COAL_ORE}, {20, 8, 64, IRON_ORE} };
+const VeinSet ORE_VEINS[] = { {2, 8, 32, GOLD_ORE}, {8, 7, 16, REDSTONE_ORE}, {1, 7, 16, DIAMOND_ORE} };
+const VeinSet EXTRA_VEINS[] = { {20, 16, 80, COAL_ORE}, {20, 8, 64, IRON_ORE}, {2, 8, 32, GOLD_ORE},
+                                {8, 7, 16, REDSTONE_ORE}, {1, 7, 16, DIAMOND_ORE} };
+
+// Faz o próximo veio da tabela (repetida `passes` vezes). true = acabou.
+bool veinStep(const VeinSet* table, int size, int passes) {
+    int index = s.sub;
+    for (int i = 0; i < size * passes; i++) {
+        const VeinSet& v = table[i % size];
+        if (index < v.count) {
+            veins(1, v.size, v.height, v.block);
+            s.sub++;
+            return false;
+        }
+        index -= v.count;
+    }
+    s.sub = 0;
+    return true;
+}
+
+// Um canteiro por passo.
+bool flowerStep() {
+    if (s.sub == 0) { s.flowers = flowerCount(); s.sub = 1; return false; }
+    if (s.sub == 1) {
+        if (s.flowers > 0) { s.flowers--; flowerPatch(DANDELION); return false; }
+        s.grass = grassCount();
+        s.sub = 2;
+    }
+    if (s.sub == 2) {
+        if (s.grass > 0) {
+            s.grass--;
+            uint8_t block = TALL_GRASS;
+            if (s.biome == BIOME_RAINFOREST && s.rand.nextInt(3) != 0) block = FERN;
+            groundPatch(block, 128);
+            return false;
+        }
+        s.sub = 3;
+    }
+    switch (s.sub++) {
+        case 3: if (s.biome == BIOME_DESERT) groundPatch(DEAD_BUSH, 4); return false;
+        case 4: if (s.biome == BIOME_DESERT) groundPatch(DEAD_BUSH, 4); return false;
+        case 5: if (s.rand.nextInt(2) == 0) flowerPatch(ROSE); return false;
+        case 6: if (s.rand.nextInt(4) == 0) flowerPatch(BROWN_MUSHROOM); return false;
+        default: if (s.rand.nextInt(8) == 0) flowerPatch(RED_MUSHROOM); s.sub = 0; return true;
+    }
+}
+
+// Uma cana ou um cacto por passo.
+bool plantStep() {
+    const int i = s.sub++;
+    if (i < 10) { sugarCane(); return false; }
+    if (i == 10) { if (s.rand.nextInt(32) == 0) pumpkins(); return false; }
+    if (s.biome == BIOME_DESERT && i <= 20) { cacti(); return false; }
+    s.sub = 0;
+    return true;
+}
+
 void startOrigin() {
+    s.sub = 0;
     s.ox = s.chunkX - 1 + (s.originIndex & 1);
     s.oz = s.chunkZ - 1 + (s.originIndex >> 1);
     s.stage = ST_BEGIN;
@@ -655,6 +719,8 @@ void populateBegin(int chunkX, int chunkZ, Blocks blocks) {
     s.snowRow = 0;
     startOrigin();
 }
+
+int populateStage() { return s.originIndex >= 4 ? 12 : (int)s.stage; }
 
 bool populateStep() {
     if (s.originIndex >= 4) {
@@ -706,19 +772,13 @@ bool populateStep() {
             s.stage = ST_SOIL;
             break;
         case ST_SOIL:
-            veins(20, 32, 128, DIRT);
-            veins(10, 32, 128, GRAVEL);
-            s.stage = ST_COAL;
+            if (veinStep(SOIL_VEINS, 2, 1)) s.stage = ST_COAL;
             break;
         case ST_COAL:
-            veins(20, 16, 128, COAL_ORE);
-            veins(20, 8, 64, IRON_ORE);
-            s.stage = ST_ORES;
+            if (veinStep(COAL_VEINS, 2, 1)) s.stage = ST_ORES;
             break;
         case ST_ORES:
-            veins(2, 8, 32, GOLD_ORE);
-            veins(8, 7, 16, REDSTONE_ORE);
-            veins(1, 7, 16, DIAMOND_ORE);
+            if (!veinStep(ORE_VEINS, 3, 1)) break;
             {
                 const int x = s.ox * 16 + s.rand.nextInt(16);
                 int y = s.rand.nextInt(16);
@@ -726,23 +786,20 @@ bool populateStep() {
                 const int z = s.oz * 16 + s.rand.nextInt(16);
                 vein(x, y, z, 6, LAPIS_ORE, STONE);
             }
+            s.oreRand = s.rand;
+            s.oreRand.setSeed(worldSeed ^ ((uint64_t)(int64_t)s.ox * 0x9E3779B97F4A7C15ULL) ^
+                              ((uint64_t)(int64_t)s.oz * 0xC2B2AE3D27D4EB4FULL));
             s.stage = ST_EXTRA_ORES;
             break;
         case ST_EXTRA_ORES: {
             // Minérios a mais, além dos da Beta. Usam um sorteio separado, então
             // o resto do mundo (árvores, plantas) não muda.
             const JavaRandom main = s.rand;
-            s.rand.setSeed(worldSeed ^ ((uint64_t)(int64_t)s.ox * 0x9E3779B97F4A7C15ULL) ^
-                           ((uint64_t)(int64_t)s.oz * 0xC2B2AE3D27D4EB4FULL));
-            for (int pass = 0; pass < ORE_EXTRA_PASSES; pass++) {
-                veins(20, 16, 80, COAL_ORE);
-                veins(20, 8, 64, IRON_ORE);
-                veins(2, 8, 32, GOLD_ORE);
-                veins(8, 7, 16, REDSTONE_ORE);
-                veins(1, 7, 16, DIAMOND_ORE);
-            }
+            s.rand = s.oreRand;
+            const bool done = veinStep(EXTRA_VEINS, 5, ORE_EXTRA_PASSES);
+            s.oreRand = s.rand;
             s.rand = main;
-            s.stage = ST_TREE_COUNT;
+            if (done) s.stage = ST_TREE_COUNT;
             break;
         }
         case ST_TREE_COUNT:
@@ -758,11 +815,10 @@ bool populateStep() {
             s.stage = ST_FLOWERS;
             break;
         case ST_FLOWERS:
-            flowersAndGrass();
-            s.stage = ST_PLANTS;
+            if (flowerStep()) s.stage = ST_PLANTS;
             break;
         case ST_PLANTS:
-            otherPlants();
+            if (!plantStep()) break;
             s.originIndex++;
             if (s.originIndex < 4) startOrigin();
             break;

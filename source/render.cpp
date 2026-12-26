@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "render.h"
+#include "light.h"
 #include "DisplayListBuilder.h"
 #include "biome.h"
 
@@ -93,6 +94,8 @@ void setTextureTile(uint8_t tileX, uint8_t tileY, uint8_t i)
 namespace {
 
 void setTextureForBlock(uint8_t block, int face) {
+    if (blockIsWater(block)) { setTextureTile(15, 13, face); return; }
+    if (blockIsLava(block)) { setTextureTile(13, 14, face); return; }
     switch (block) {
         case 1: setTextureTile(1, 0, face); break;
         case 3: setTextureTile(2, 0, face); break;
@@ -401,6 +404,28 @@ bool cellOpen(const ChunkNeighbors& n, int x, int y, int z) {
     return !m || ((m->open[x][y] >> z) & 1);
 }
 
+// Nível de luz de uma célula, inclusive nos vizinhos laterais.
+int lightAt(const ChunkNeighbors& n, int x, int y, int z) {
+    if (!n.light || y < 0 || y >= CHUNK_HEIGHT) return 15;
+    const uint8_t* light = n.light;
+    if (x < 0) light = n.sideLight[0];
+    else if (x > 15) light = n.sideLight[1];
+    else if (z < 0) light = n.sideLight[2];
+    else if (z > 15) light = n.sideLight[3];
+    if (!light) { light = n.light; x = x < 0 ? 0 : x > 15 ? 15 : x; z = z < 0 ? 0 : z > 15 ? 15 : z; }
+    return lightGet(light, x & 15, y, z & 15);
+}
+
+// Cor do vértice escurecida pela luz (curva do Beta) e pela direção da face:
+// topo 100%, frente/trás 80%, lados 60%, fundo 50%. Escala de 0 a 256.
+u16 shade(u16 color, int level, int face) {
+    static const uint16_t curve[16] = {24, 29, 34, 40, 47, 54, 63, 73, 85, 99, 115, 134, 157, 184, 217, 256};
+    static const uint16_t side[6] = {128, 205, 154, 205, 154, 256};
+    const int k = (curve[level] * side[face]) >> 8;
+    const int cr = ((color & 31) * k) >> 8, cg = (((color >> 5) & 31) * k) >> 8, cb = (((color >> 10) & 31) * k) >> 8;
+    return RGB15(cr, cg, cb);
+}
+
 // Retorna true se o pedaço contém blocos da Crossed Mesh.
 bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, int originX, int originZ,
                        int band, int quadrant, DisplayListBuilder& b) {
@@ -422,7 +447,7 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
 
 
                 if (block == BLOCK_AIR) continue;
-                if (blockIsCrossed(block)) { hasCrossed = true; continue; }
+                if (blockIsCrossed(block) || blockIsLiquid(block)) { hasCrossed = true; continue; }
 
                 v16 bx = inttov16(x - xOrigin - 4);
                 v16 by = inttov16(y - yStart - 4);
@@ -439,8 +464,17 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
                     }
 
                     // Envia um quad desta face. NORMAL dá a cor branca; COLOR aplica o bioma.
+                    // A face recebe a luz da célula à frente dela.
+                    int level = lightAt(neighbors, x + (face == 2) - (face == 4),
+                                        y + (face == 5) - (face == 0), z + (face == 1) - (face == 3));
+                    if (blockIsPartial(block)) {
+                        const int own = lightAt(neighbors, x, y, z);
+                        if (own > level) level = own;
+                    }
+                    if (blockEmission(block) > level) level = blockEmission(block);
+
                     auto emitQuad = [&](bool tinted, u16 tint) {
-                        b.color(tinted ? tint : RGB15(31, 31, 31));
+                        b.color(shade(tinted ? tint : (u16)RGB15(31, 31, 31), level, face));
 
                         for (int corner = 0; corner < 4; corner++) {
                             int vertexIndex = CubeFaces[face * 4 + corner];
@@ -520,6 +554,94 @@ const u8 CrossedCorners[2][4][3] = {
     { {1,0,0}, {0,0,1}, {0,1,1}, {1,1,0} }
 };
 
+// Bloco em coordenadas locais, inclusive nos chunks vizinhos. -1 = sem dados.
+int cellAt(ConstBlockData Chunk, const ChunkNeighbors& n, int x, int y, int z) {
+    if (y < 0 || y >= CHUNK_HEIGHT) return AIR;
+    const int sx = x < 0 ? -1 : x > 15 ? 1 : 0, sz = z < 0 ? -1 : z > 15 ? 1 : 0;
+    ConstBlockData data = Chunk;
+    if (sx && sz) data = n.diag[(sx > 0) + 2 * (sz > 0)];
+    else if (sx) data = sx < 0 ? n.negX : n.posX;
+    else if (sz) data = sz < 0 ? n.negZ : n.posZ;
+    return data ? data[x & 15][y][z & 15] : -1;
+}
+
+// Altura (0..16) do canto (cx, cz) da superfície: média das 4 células que o
+// dividem, como no Beta. Fontes pesam mais; ar puxa para baixo.
+int cornerHeight(ConstBlockData Chunk, const ChunkNeighbors& n, int x, int y, int z, int cx, int cz, bool water) {
+    static const uint8_t h[9] = {14, 12, 11, 9, 7, 5, 4, 2, 14};
+    int sum = 0, weight = 0;
+    for (int dx = cx - 1; dx <= cx; dx++)
+        for (int dz = cz - 1; dz <= cz; dz++) {
+            const int b = cellAt(Chunk, n, x + dx, y, z + dz);
+            if (b < 0) continue;
+            const int up = cellAt(Chunk, n, x + dx, y + 1, z + dz);
+            if (up >= 0 && (water ? blockIsWater(up) : blockIsLava(up))) return 16;
+            if (water ? blockIsWater(b) : blockIsLava(b)) {
+                const int level = liquidLevel(b);
+                const int w = (level == 0 || level == 8) ? 11 : 1;
+                sum += h[level] * w;
+                weight += w;
+            } else if (blockIsPassable(b)) {
+                weight++;
+            }
+        }
+    return weight ? (sum + weight / 2) / weight : 14;
+}
+
+// Água (translúcida) ou lava (opaca), com superfície inclinada.
+void buildLiquidGeometry(ConstBlockData Chunk, const ChunkNeighbors& n, int band, int quadrant,
+                         bool water, DisplayListBuilder& b) {
+    const int yStart = band * MESH_BAND_HEIGHT;
+    const int xOrigin = (quadrant & 1) ? 8 : 0, zOrigin = (quadrant & 2) ? 8 : 0;
+    static const int step[6][3] = { {0,-1,0}, {0,0,1}, {1,0,0}, {0,0,-1}, {-1,0,0}, {0,1,0} };
+
+    bool started = false;
+    for (int y = yStart; y < yStart + MESH_BAND_HEIGHT; y++)
+    for (int z = zOrigin; z < zOrigin + 8; z++)
+    for (int x = xOrigin; x < xOrigin + 8; x++) {
+        const uint8_t block = Chunk[x][y][z];
+        if (!(water ? blockIsWater(block) : blockIsLava(block))) continue;
+        int top[2][2] = { {-1, -1}, {-1, -1} };          // calculado só se houver face
+
+        for (int face = 0; face < 6; face++) {
+            const int nx = x + step[face][0], ny = y + step[face][1], nz = z + step[face][2];
+            if (ny < 0) continue;
+            const int other = cellAt(Chunk, n, nx, ny, nz);
+            if (other < 0) continue;
+            if (water ? blockIsWater(other) : blockIsLava(other)) continue;
+            if (face != 5 && blockOccludes(other)) continue;
+            if (n.own && !cellOpen(n, x, y, z) && !cellOpen(n, nx, ny, nz)) continue;
+
+            if (top[0][0] < 0)
+                for (int i = 0; i < 2; i++)
+                    for (int k = 0; k < 2; k++)
+                        top[i][k] = cornerHeight(Chunk, n, x, y, z, i, k, water);
+            if (face == 5 && blockOccludes(other) &&
+                top[0][0] + top[0][1] + top[1][0] + top[1][1] == 64) continue;
+
+            if (!started) {
+                b.polyFormat((water ? POLY_ALPHA(18) | POLY_ID(1) : POLY_ALPHA(31)) | POLY_CULL_NONE | POLY_FOG);
+                b.begin(GL_QUADS);
+                started = true;
+            }
+            setTextureTile(water ? 15 : 13, water ? 13 : 14, face);
+            // Lava brilha por si; a água usa a luz da célula à frente.
+            b.color(water ? shade(RGB15(31, 31, 31), lightAt(n, nx, ny, nz), face) : (u16)RGB15(31, 31, 31));
+            for (int corner = 0; corner < 4; corner++) {
+                const int v = CubeFaces[face * 4 + corner];
+                const int i = CubeVectors[v * 3] ? 1 : 0, k = CubeVectors[v * 3 + 2] ? 1 : 0;
+                const int px = i * 16, pz = k * 16;
+                const int py = CubeVectors[v * 3 + 1] ? top[i][k] : 0;
+                b.texCoordPacked(boxUv(face, px, py, pz));
+                b.vertex16((v16)(inttov16(x - xOrigin - 4) + (px << 8)),
+                           (v16)(inttov16(y - yStart - 4) + (py << 8)),
+                           (v16)(inttov16(z - zOrigin - 4) + (pz << 8)));
+            }
+        }
+    }
+    if (started) b.end();
+}
+
 void buildCrossedGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, int originX, int originZ, int band, int quadrant, DisplayListBuilder& b) {
     int yStart = band * MESH_BAND_HEIGHT;
     int xOrigin = (quadrant & 1) ? 8 : 0;
@@ -536,8 +658,9 @@ void buildCrossedGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors,
                 if (neighbors.own && !cellOpen(neighbors, x, y, z)) continue;
 
                 setTextureForBlock(block, 1);  // face 1 = tile em pé, sem rotação
-                if (block == TALL_GRASS || block == FERN) b.color(biomeGrassColor(originX + x, originZ + z));
-                else b.color(RGB15(31, 31, 31));
+                const u16 base = (block == TALL_GRASS || block == FERN) ?
+                    (u16)biomeGrassColor(originX + x, originZ + z) : (u16)RGB15(31, 31, 31);
+                b.color(shade(base, lightAt(neighbors, x, y, z), 5));
                 for (int plane = 0; plane < 2; plane++) {
                     for (int corner = 0; corner < 4; corner++) {
                         const u8* c = CrossedCorners[plane][corner];
@@ -552,6 +675,8 @@ void buildCrossedGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors,
     }
 
     b.end();
+    buildLiquidGeometry(Chunk, neighbors, band, quadrant, false, b);
+    buildLiquidGeometry(Chunk, neighbors, band, quadrant, true, b);
 }
 
 // Grava numa área temporária e copia no tamanho exato. Só se não couber é que a
@@ -633,8 +758,8 @@ void meshFree(ChunkMesh& mesh) {
 }
 
 void meshRebuildBand(ChunkMesh& mesh, ConstBlockData Chunk, const ChunkNeighbors& neighbors,
-                     int originX, int originZ, int band) {
-    for (int quadrant = 0; quadrant < MESH_QUADRANTS; quadrant++) {
+                     int originX, int originZ, int band, int quadrant) {
+    {
         bool hasCrossed = false;
         u32* solid = compileList([&](DisplayListBuilder& b) {
             hasCrossed = buildBandGeometry(Chunk, neighbors, originX, originZ, band, quadrant, b);

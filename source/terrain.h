@@ -29,6 +29,7 @@ float mcSin(float v);
 float mcCos(float v);
 
 void populateBegin(int chunkX, int chunkZ, Blocks blocks);
-bool populateStep();                      // true quando terminou
+bool populateStep();
+int populateStage();                      // true quando terminou
 
 } // namespace terrain

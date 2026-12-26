@@ -78,6 +78,69 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(peer.world_protocol)
 
 
+class WaterTests(unittest.TestCase):
+    def flat_server(self):
+        class Flat:
+            """Chão de pedra em y < 64, usando a água nativa de verdade."""
+            def __init__(self):
+                self.native = HostChunkGenerator()
+                self.water_tick = self.native.water_tick
+
+            def generate(self, chunk_x, chunk_z):
+                return (bytes([1]) * (64 * 16) + bytes((CHUNK_HEIGHT - 64) * 16)) * 16
+
+        server = RelayServer()
+        server._chunk_generator = Flat()
+        return server
+
+    def run_water(self, server):
+        for _ in range(200):
+            server.water_step(float("inf"))
+
+    def place(self, server, x, y, z, block):
+        server._blocks[(x, y, z)] = (x, y, z, block)
+        server._schedule_water(x, y, z)
+
+    def test_source_spreads_seven_blocks_and_dries_up(self):
+        server = self.flat_server()
+        self.place(server, 0, 64, 0, 9)
+        self.run_water(server)
+        self.assertEqual(server._get_block(1, 64, 0), 200)
+        self.assertEqual(server._get_block(7, 64, 0), 206)
+        self.assertEqual(server._get_block(8, 64, 0), 0)
+        self.place(server, 0, 64, 0, 0)
+        self.run_water(server)
+        for x in range(-8, 9):
+            self.assertEqual(server._get_block(x, 64, 0), 0)
+
+    def test_lava_spreads_three_blocks_and_hardens_against_water(self):
+        server = self.flat_server()
+        self.place(server, 0, 64, 0, 41)
+        self.run_water(server)
+        self.assertEqual([server._get_block(x, 64, 0) for x in (1, 2, 3, 4)], [209, 211, 213, 0])
+        self.place(server, 3, 64, 0, 9)
+        self.run_water(server)
+        self.assertEqual(server._get_block(2, 64, 0), 13)  # lava corrente vira pedregulho
+        self.place(server, 0, 65, 0, 9)
+        self.run_water(server)
+        self.assertEqual(server._get_block(0, 64, 0), 10)  # fonte vira obsidiana
+
+    def test_two_sources_make_a_third(self):
+        server = self.flat_server()
+        self.place(server, 0, 64, 0, 9)
+        self.place(server, 2, 64, 0, 9)
+        self.run_water(server)
+        self.assertEqual(server._get_block(1, 64, 0), 9)
+
+    def test_flow_prefers_the_nearest_drop_and_falls(self):
+        server = self.flat_server()
+        server._blocks[(3, 63, 0)] = (3, 63, 0, 0)
+        self.place(server, 0, 64, 0, 9)
+        self.run_water(server)
+        self.assertEqual(server._get_block(-1, 64, 0), 0)
+        self.assertEqual(server._get_block(3, 63, 0), 207)
+
+
 class RelayIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.server = RelayServer("127.0.0.1", 0)
