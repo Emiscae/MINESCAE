@@ -41,6 +41,8 @@ struct Populate {
     int treesLeft;
     LakePlan lake;
     int snowRow;
+    bool dungeons, probing;  // masmorras pendentes / consultando cavernas
+    int room, row, column;
     int sub;                 // posição dentro da etapa atual
     int flowers, grass;
     JavaRandom oreRand;      // sorteio separado dos minérios extras
@@ -185,36 +187,102 @@ void makeLake(uint8_t liquid) {
 }
 
 // ---- masmorras --------------------------------------------------------------
+// Como na Beta: chão e teto inteiros e de 1 a 5 aberturas (2 de altura) para uma
+// caverna. São planejadas todas juntas para as cavernas serem consultadas uma vez só.
 
-void dungeon(int x, int y, int z) {
-    const int rx = s.rand.nextInt(2) + 2;
-    const int rz = s.rand.nextInt(2) + 2;
+DungeonRoom s_rooms[32];
+int s_roomCount;
 
-    // O original exige uma abertura para uma caverna. O relevo puro não enxerga
-    // cavernas, então aqui a sala precisa estar enterrada e passa por um sorteio
-    // próprio (fora da sequência principal) para manter a raridade.
-    if (y < 8 || y > 110) return;
-    JavaRandom chance(worldSeed ^ ((uint64_t)(int64_t)x * 3129871ULL) ^
-                      ((uint64_t)(int64_t)z * 116129781ULL) ^ (uint64_t)y);
-    if (chance.nextInt(60) != 0) return;
-    for (int bx = x - rx - 1; bx <= x + rx + 1; bx++)
-        for (int bz = z - rz - 1; bz <= z + rz + 1; bz++)
-            if (!solidAt(bx, y - 1, bz) || !solidAt(bx, y + 4, bz)) return;
-
-    for (int bx = x - rx - 1; bx <= x + rx + 1; bx++) {
-        for (int by = y + 3; by >= y - 1; by--) {
-            for (int bz = z - rz - 1; bz <= z + rz + 1; bz++) {
-                const bool wall = bx == x - rx - 1 || bx == x + rx + 1 || bz == z - rz - 1 ||
-                                  bz == z + rz + 1 || by == y - 1;
-                if (!wall) { put(bx, by, bz, AIR); continue; }
-                const uint8_t block = (by == y - 1 && s.rand.nextInt(4) != 0) ? MOSSY_COBBLE : COBBLESTONE;
-                put(bx, by, bz, block);
-            }
+// Sorteia as 8 tentativas de cada uma das 4 origens e guarda as que alcançam o chunk.
+void planDungeons() {
+    s_roomCount = 0;
+    for (int origin = 0; origin < 4; origin++) {
+        const int ox = s.chunkX - 1 + (origin & 1), oz = s.chunkZ - 1 + (origin >> 1);
+        JavaRandom rand(worldSeed ^ ((uint64_t)(int64_t)ox * 0xD1B54A32D192ED03ULL) ^
+                        ((uint64_t)(int64_t)oz * 0x8CB92BA72F3D8DD7ULL));
+        for (int i = 0; i < 8; i++) {
+            DungeonRoom room;
+            room.x = ox * 16 + rand.nextInt(16) + 8;
+            room.y = rand.nextInt(128);
+            room.z = oz * 16 + rand.nextInt(16) + 8;
+            room.rx = rand.nextInt(2) + 2;
+            room.rz = rand.nextInt(2) + 2;
+            const int x0 = room.x - room.rx - 1, x1 = room.x + room.rx + 1;
+            const int z0 = room.z - room.rz - 1, z1 = room.z + room.rz + 1;
+            if (room.y < 11 || room.y > 110) continue;
+            if ((x1 >> 4) < s.chunkX || (x0 >> 4) > s.chunkX || (z1 >> 4) < s.chunkZ || (z0 >> 4) > s.chunkZ)
+                continue;
+            memset(room.carved, 0, sizeof(room.carved));
+            s_rooms[s_roomCount++] = room;
         }
     }
-    put(x - rx, y, z, CHEST);
-    put(x + rx, y, z, CHEST);
-    put(x, y, z, SPAWNER);
+}
+
+bool hasOpenings(const DungeonRoom& r) {
+    const int width = 2 * r.rx + 3, depth = 2 * r.rz + 3;
+    // n = altura dentro da sala: 0 = chão, 1..4 = paredes, 5 = teto.
+    auto carved = [&](int i, int k, int n) { return ((r.carved[i][k] >> n) & 1) != 0; };
+
+    int openings = 0;
+    for (int i = 0; i < width; i++)
+        for (int k = 0; k < depth; k++) {
+            if (carved(i, k, 0) || carved(i, k, 5)) return false; // chão ou teto furado
+            const bool wall = i == 0 || k == 0 || i == width - 1 || k == depth - 1;
+            if (wall && carved(i, k, 1) && carved(i, k, 2)) openings++;
+        }
+    return openings >= 1 && openings <= 5;
+}
+
+void buildDungeon(const DungeonRoom& r) {
+    const int width = 2 * r.rx + 3, depth = 2 * r.rz + 3;
+    auto carved = [&](int i, int k, int n) { return ((r.carved[i][k] >> n) & 1) != 0; };
+
+    JavaRandom moss(worldSeed ^ ((uint64_t)(int64_t)r.x * 3129871ULL) ^
+                    ((uint64_t)(int64_t)r.z * 116129781ULL) ^ (uint64_t)r.y);
+    for (int i = 0; i < width; i++)
+        for (int k = 0; k < depth; k++) {
+            const int bx = r.x - r.rx - 1 + i, bz = r.z - r.rz - 1 + k;
+            const bool wall = i == 0 || k == 0 || i == width - 1 || k == depth - 1;
+            put(bx, r.y - 1, bz, moss.nextInt(4) != 0 ? MOSSY_COBBLE : COBBLESTONE);
+            for (int n = 1; n <= 4; n++) {
+                const int by = r.y - 1 + n;
+                // Na parede, a abertura da caverna (e o que fica sobre ela) continua aberta.
+                if (!at(bx, by, bz)) continue;      // de outro chunk
+                const bool open = !wall || carved(i, k, n) || carved(i, k, n - 1) ||
+                                  !solidAt(bx, by, bz);
+                put(bx, by, bz, open ? (uint8_t)AIR : (uint8_t)COBBLESTONE);
+            }
+        }
+    put(r.x - r.rx, r.y, r.z, CHEST);
+    put(r.x + r.rx, r.y, r.z, CHEST);
+    put(r.x, r.y, r.z, SPAWNER);
+}
+
+// Um pouco por chamada: no máximo uma coluna de relevo nova ou uma fileira de
+// chão e teto, para o passo não travar o frame. Retorna true ao terminar.
+bool dungeonStep() {
+    if (s.room >= s_roomCount) return true;
+    const DungeonRoom& r = s_rooms[s.room];
+    if (s.row == 0 && s.column == 0 && !hasOpenings(r)) { s.room++; return false; }
+
+    const int x0 = r.x - r.rx - 1, z0 = r.z - r.rz - 1, z1 = r.z + r.rz + 1;
+    const int gx = x0 >> 2, gz = z0 >> 2;
+    const int wide = ((r.x + r.rx + 1) >> 2) - gx + 2, deep = (z1 >> 2) - gz + 2;
+    while (s.column < wide * deep) {
+        const int cx = gx + s.column / deep, cz = gz + s.column % deep;
+        s.column++;
+        if (prefetchColumn(cx >> 2, cz >> 2, cx & 3, cz & 3)) return false;
+    }
+
+    const int bx = x0 + s.row;
+    bool closed = true;
+    for (int bz = z0; bz <= z1 && closed; bz++)
+        closed = solidAt(bx, r.y - 1, bz) && solidAt(bx, r.y + 4, bz);
+    if (closed && ++s.row < 2 * r.rx + 3) return false;
+    if (closed) buildDungeon(r);
+    s.room++;
+    s.row = s.column = 0;
+    return false;
 }
 
 // ---- veios (minérios, terra, cascalho, argila) ------------------------------
@@ -717,12 +785,22 @@ void populateBegin(int chunkX, int chunkZ, Blocks blocks) {
     s.blocks = blocks;
     s.originIndex = 0;
     s.snowRow = 0;
+    planDungeons();
+    s.dungeons = s_roomCount > 0;
+    s.probing = s.dungeons;
+    s.room = s.row = s.column = 0;
+    if (s.probing) caveProbeBegin(s_rooms, s_roomCount);
     startOrigin();
 }
 
 int populateStage() { return s.originIndex >= 4 ? 12 : (int)s.stage; }
 
 bool populateStep() {
+    if (s.dungeons) {                    // antes de tudo, como sala pronta no relevo
+        if (s.probing) s.probing = !caveProbeStep();
+        else if (dungeonStep()) s.dungeons = false;
+        return false;
+    }
     if (s.originIndex >= 4) {
         for (int z = 0; z < 16; z++) snowColumn(s.snowRow, z);
         return ++s.snowRow >= 16;
@@ -752,12 +830,7 @@ bool populateStep() {
                 if (!lakeReady()) break;
                 makeLake(LAVA);
             }
-            for (int i = 0; i < 8; i++) {
-                const int x = s.ox * 16 + s.rand.nextInt(16) + 8;
-                const int y = s.rand.nextInt(128);
-                const int z = s.oz * 16 + s.rand.nextInt(16) + 8;
-                dungeon(x, y, z);
-            }
+            s.rand.skip(40);     // masmorras usam sorteio próprio; o resto do mundo não muda
             s.treesLeft = 10;
             s.stage = ST_CLAY;
             break;

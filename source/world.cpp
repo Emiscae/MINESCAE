@@ -30,13 +30,18 @@ struct Slot {
     uint8_t* light;                    // só chunks com malha
     bool lightDirty;
     bool noLight;                      // faltou memória: desenha claro
-    uint8_t blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE];
+    BlockData blocks;                  // buffer do conjunto abaixo (32 KB)
 };
 
 // Mapeamento toroidal: dentro de qualquer janela WINDOW x WINDOW cada (cx, cz)
 // cai em um slot diferente, então achar um chunk é O(1) e "descarregar" é só
 // reaproveitar o slot quando um chunk novo entra na janela.
 Slot s_slots[SLOT_COUNT];
+
+// A janela nunca usa os 4 cantos, então há 4 buffers de blocos a menos que slots.
+const int BUFFER_COUNT = SLOT_COUNT - 4;
+uint8_t s_buffers[BUFFER_COUNT][CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE];
+int s_buffersUsed = 0;
 
 inline int chunkOf(int v) { return v >> 4; }       // floor(v / 16), também para negativos
 inline int localOf(int v) { return v & 15; }
@@ -216,6 +221,7 @@ bool s_underground = false;
 int s_outsideFrames = 0;
 
 void updateUnderground(int x, int y, int z) {
+    if (!CAVE_CULLING) return;               // tudo já é desenhado
     Slot* s = findReady(chunkOf(x), chunkOf(z));
     if (!s || y < 0 || y >= CHUNK_HEIGHT) return;
     const bool open = (s->openMask.open[localOf(x)][y] >> localOf(z)) & 1;
@@ -289,7 +295,7 @@ void lightJobStep() {
         const uint8_t value = (uint8_t)(work[2 * i] | (work[2 * i + 1] << 4));
         if (!s_publishFirst && value == s.light[i]) continue;
         if (!s_publishFirst) {
-            const int x = i >> 11, y = (i >> 3) & 255, z = (i & 7) * 2;
+            const int x = i >> 10, y = (i >> 3) & 127, z = (i & 7) * 2;
             const uint32_t bit = 1u << (y / MESH_BAND_HEIGHT);
             s_changed |= bit;
             if ((y % MESH_BAND_HEIGHT) == 0 && y > 0) s_changed |= bit >> 1;
@@ -380,7 +386,7 @@ bool rebuildOneBand(int pcx, int pcz, int playerY) {
     }
 
     static const int dirs[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
-    nb.own = s_underground ? nullptr : &best->openMask;
+    nb.own = (!CAVE_CULLING || s_underground) ? nullptr : &best->openMask;
     nb.light = best->light;
     for (int d = 0; d < 4; d++) {
         n = findReady(best->cx + SIDES[d][0], best->cz + SIDES[d][1]);
@@ -406,9 +412,28 @@ Slot* s_jobSlot = nullptr;
 bool s_serverChunks = false;
 bool s_jobServerWaiting = false;
 
-void startJob(int cx, int cz) {
+// Buffer de blocos para um slot que ainda não tem. Acabando os livres, toma o de um
+// slot vazio ou de um chunk fora da janela do jogador em (pcx, pcz).
+BlockData takeBuffer(int pcx, int pcz) {
+    if (s_buffersUsed < BUFFER_COUNT) return s_buffers[s_buffersUsed++];
+    for (int i = 0; i < SLOT_COUNT; i++) {
+        Slot& s = s_slots[i];
+        if (!s.blocks || (s.state == SLOT_READY && inWindow(s.cx - pcx, s.cz - pcz))) continue;
+        releaseMesh(s);
+        s.state = SLOT_EMPTY;
+        BlockData blocks = s.blocks;
+        s.blocks = nullptr;
+        return blocks;
+    }
+    return nullptr;
+}
+
+void startJob(int cx, int cz, int pcx, int pcz) {
     Slot& s = s_slots[slotIndex(cx, cz)];
     releaseMesh(s);                      // o slot pode estar guardando um chunk que saiu da janela
+    s.state = SLOT_EMPTY;
+    if (!s.blocks) s.blocks = takeBuffer(pcx, pcz);
+    if (!s.blocks) return;
     s.cx = cx;
     s.cz = cz;
     s.state = SLOT_GENERATING;
@@ -491,26 +516,41 @@ bool worldConnectionLost() {
     return s_serverChunks && !multiplayerTransportOpen();
 }
 
-bool worldPreload(int cx, int cz) {
-    startJob(cx, cz);
-    while (s_jobActive) {
-        if (s_jobServerWaiting) {
-            multiplayerUpdate(0.0f, 0.0f, 0.0f);
-            if (multiplayerTakeChunk(cx, cz, &s_jobSlot->blocks[0][0][0])) {
-                finishJob();
-            } else if (!multiplayerTransportOpen()) {
-                abortJob();
-            } else {
-                swiWaitForVBlank();
-            }
-        } else if (chunkGenStep()) {
-            finishJob();
+bool worldPreload(int cx, int cz, int playerY, void (*progress)(int done, int total)) {
+    int total = 0, done = 0;
+    for (int dz = -R; dz <= R; dz++)
+        for (int dx = -R; dx <= R; dx++) {
+            if (!inWindow(dx, dz)) continue;
+            total++;
+            if (findReady(cx + dx, cz + dz)) done++;
         }
+
+    int tcx = 0, tcz = 0;
+    while (pickMissing(cx, cz, tcx, tcz)) {
+        if (progress) progress(done, total);
+        startJob(tcx, tcz, cx, cz);
+        while (s_jobActive) {
+            if (s_jobServerWaiting) {
+                multiplayerUpdate(0.0f, 0.0f, 0.0f);
+                if (multiplayerTakeChunk(tcx, tcz, &s_jobSlot->blocks[0][0][0])) {
+                    finishJob();
+                } else if (!multiplayerTransportOpen()) {
+                    abortJob();
+                } else {
+                    swiWaitForVBlank();
+                }
+            } else if (chunkGenStep()) {
+                finishJob();
+            }
+        }
+        if (!findReady(tcx, tcz)) return false;
+        done++;
     }
-    if (!findReady(cx, cz)) return false;
+    if (progress) progress(done, total);
+
     updateMembership(cx, cz);
     while (lightWork(cx, cz, 0xffffffffu)) {}          // no início pode bloquear
-    while (rebuildOneBand(cx, cz, CHUNK_HEIGHT / 2)) {}
+    while (rebuildOneBand(cx, cz, playerY)) {}
     return true;
 }
 
@@ -547,7 +587,7 @@ void worldUpdate(float playerX, float playerY, float playerZ) {
     int tcx = 0, tcz = 0;
     if (!s_jobActive) {
         if (!pickMissing(pcx, pcz, tcx, tcz)) return;
-        startJob(tcx, tcz);
+        startJob(tcx, tcz, pcx, pcz);
     }
     // No multiplayer não há o que gerar aqui: é só esperar o servidor.
     if (!s_jobActive || s_jobServerWaiting) return;

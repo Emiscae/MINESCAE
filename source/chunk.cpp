@@ -249,7 +249,68 @@ const float PI_F = 3.1415927f;
 
 inline int floorInt(double v) { int i = (int)v; return v < i ? i - 1 : i; }
 
+// Modo consulta: em vez de escavar blocos, marca as salas candidatas a masmorra.
+DungeonRoom* s_rooms;
+int s_roomCount = 0;                      // > 0 = modo consulta
+
+// A mesma regra de carve(): a caverna não abre se encostar em água naquele chunk.
+bool touchesWater(int cx, int cz, double px, double py, double pz, double radiusH, double radiusV) {
+    int x0 = floorInt(px - radiusH) - cx * 16 - 1, x1 = floorInt(px + radiusH) - cx * 16 + 1;
+    int y0 = floorInt(py - radiusV) - 1,           y1 = floorInt(py + radiusV) + 1;
+    int z0 = floorInt(pz - radiusH) - cz * 16 - 1, z1 = floorInt(pz + radiusH) - cz * 16 + 1;
+    if (x0 < 0) x0 = 0;
+    if (x1 > 16) x1 = 16;
+    if (y0 < 1) y0 = 1;
+    if (y1 > 120) y1 = 120;
+    if (z0 < 0) z0 = 0;
+    if (z1 > 16) z1 = 16;
+    if (y1 + 1 < 40) return false;       // fundo demais para ter água do relevo
+    for (int x = x0; x < x1; x++)
+        for (int z = z0; z < z1; z++)
+            for (int y = y1 + 1; y >= y0 - 1; y--) {
+                if (y < 0 || y >= CHUNK_HEIGHT) continue;
+                if (y < SEA_LEVEL && !terrain::solidAt(cx * 16 + x, y, cz * 16 + z)) return true;
+                if (y != y0 - 1 && x != x0 && x != x1 - 1 && z != z0 && z != z1 - 1) y = y0;
+            }
+    return false;
+}
+
+void probeCarve(double px, double py, double pz, double radiusH, double radiusV) {
+    const float invH = (float)(1.0 / radiusH), invV = (float)(1.0 / radiusV);
+    int lastX = 0x7fffffff, lastZ = 0;
+    bool water = false;
+    for (int r = 0; r < s_roomCount; r++) {
+        DungeonRoom& room = s_rooms[r];
+        const int bx0 = room.x - room.rx - 1, bz0 = room.z - room.rz - 1;
+        if (bx0 > px + radiusH || bx0 + 2 * room.rx + 3 < px - radiusH ||
+            bz0 > pz + radiusH || bz0 + 2 * room.rz + 3 < pz - radiusH ||
+            room.y - 1 > py + radiusV + 2 || room.y + 5 < py - radiusV) continue;
+        for (int i = 0; i <= 2 * room.rx + 2; i++) {
+            const float dx = (float)(bx0 + i + 0.5 - px) * invH;
+            for (int k = 0; k <= 2 * room.rz + 2; k++) {
+                const float dz = (float)(bz0 + k + 0.5 - pz) * invH;
+                const float flat = dx * dx + dz * dz;
+                if (flat >= 1.0f) continue;
+                for (int n = 0; n < 6; n++) {
+                    const int y = room.y - 1 + n;
+                    // O bloco removido fica um acima do testado; abaixo de 11 vira lava.
+                    const float dy = (float)(y - 1 + 0.5 - py) * invV;
+                    if (y < 11 || y > 120 || dy <= -0.7f || flat + dy * dy >= 1.0f) continue;
+                    const int cx = (bx0 + i) >> 4, cz = (bz0 + k) >> 4;
+                    if (cx != lastX || cz != lastZ) {
+                        lastX = cx;
+                        lastZ = cz;
+                        water = touchesWater(cx, cz, px, py, pz, radiusH, radiusV);
+                    }
+                    if (!water) room.carved[i][k] |= 1 << n;
+                }
+            }
+        }
+    }
+}
+
 void carve(Job& j, double px, double py, double pz, double radiusH, double radiusV) {
+    if (s_roomCount) { probeCarve(px, py, pz, radiusH, radiusV); return; }
     int x0 = floorInt(px - radiusH) - j.chunkX * 16 - 1, x1 = floorInt(px + radiusH) - j.chunkX * 16 + 1;
     int y0 = floorInt(py - radiusV) - 1,                 y1 = floorInt(py + radiusV) + 1;
     int z0 = floorInt(pz - radiusH) - j.chunkZ * 16 - 1, z1 = floorInt(pz + radiusH) - j.chunkZ * 16 + 1;
@@ -347,10 +408,14 @@ void tunnel(Job& j, int64_t seed, double px, double py, double pz, float width, 
         }
         if (!room && rand.nextInt(4) == 0) continue;
 
+        // Na consulta a área é maior que um chunk, e a sala sempre abre no 1º passo.
+        const double extra = s_roomCount ? 20.0 : 0.0;
+        if (s_roomCount && room) { carve(j, px, py, pz, radius, radiusV); break; }
+
         const double dx = px - midX, dz = pz - midZ;
-        const double left = length - step, margin = width + 2.0f + 16.0f;
+        const double left = length - step, margin = width + 2.0f + 16.0f + extra * 1.5;
         if (dx * dx + dz * dz - left * left > margin * margin) return;   // nunca mais chega aqui
-        const double reach = 16.0 + radius * 2.0;
+        const double reach = 16.0 + radius * 2.0 + extra;
         if (px < midX - reach || pz < midZ - reach || px > midX + reach || pz > midZ + reach) continue;
 
         carve(j, px, py, pz, radius, radiusV);
@@ -425,6 +490,19 @@ float mcSin(float v) {
 float mcCos(float v) {
     const int i = (int)(v * 10430.378f + 16384.0f) & 65535;
     return sinf(i * (6.2831853f / 65536.0f));
+}
+
+void caveProbeBegin(DungeonRoom* rooms, int count) {
+    s_rooms = rooms;
+    s_roomCount = count;
+    s_job.source = 0;
+    s_job.caveCount = s_job.caveIndex = 0;
+}
+
+bool caveProbeStep() {
+    if (!caveStep(s_job)) return false;
+    s_roomCount = 0;
+    return true;
 }
 
 bool prefetchColumn(int chunkX, int chunkZ, int i, int k) {

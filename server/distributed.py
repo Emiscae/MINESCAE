@@ -84,7 +84,7 @@ class BlockEvent:
             raise ValueError("event id and origin are required")
         if self.timestamp < 0:
             raise ValueError("timestamp must be non-negative")
-        if not (-32768 <= self.x <= 32767 and 0 <= self.y < 256 and
+        if not (-32768 <= self.x <= 32767 and 0 <= self.y < 128 and
             -32768 <= self.z <= 32767):
             raise ValueError("block coordinates are out of range")
         if not 0 <= self.block <= 255:
@@ -189,14 +189,14 @@ class BlockSQLiteStore:
 
     def blocks(self) -> Dict[Tuple[int, int, int], Tuple[int, int, int, int]]:
         with self._lock:
-            rows = self.connection.execute("SELECT x,y,z,block FROM blocks").fetchall()
+            rows = self.connection.execute("SELECT x,y,z,block FROM blocks WHERE y<128").fetchall()
             return {(int(x), int(y), int(z)): (int(x), int(y), int(z), int(block))
                     for x, y, z, block in rows}
 
     def events(self) -> List[Dict]:
         with self._lock:
             rows = self.connection.execute("""
-                SELECT event_id,timestamp,origin,x,y,z,block FROM events
+                SELECT event_id,timestamp,origin,x,y,z,block FROM events WHERE y<128
                 ORDER BY timestamp,origin,event_id
             """).fetchall()
             return [{"event_id": r[0], "timestamp": r[1], "origin": r[2],
@@ -252,7 +252,7 @@ class DistributedBlockStoreClient:
         blocks = {}
         for offset in range(3, len(response), 4):
             x, y, z, block = response[offset:offset + 4]
-            if x >= 16 or y >= 256 or z >= 16:
+            if x >= 16 or y >= 128 or z >= 16:
                 raise ValueError("block worker returned an out-of-range block")
             blocks[(x, y, z)] = (x, y, z, block)
         return blocks
@@ -438,7 +438,7 @@ class DistributedBlockWorkerServer:
 
                 if len(request) == 5 and request[0] == LEGACY_SET:
                     x, y, z, block = request[1:]
-                    accepted = x < 16 and y < 256 and z < 16
+                    accepted = x < 16 and y < 128 and z < 16
                     if accepted:
                         if self.role != "leader":
                             accepted = False
@@ -472,7 +472,7 @@ class DistributedBlockWorkerServer:
 
                 if len(request) == 7 and request[0] == WORLD_SET:
                     x, y, z, block = struct.unpack_from("<hBhB", request, 1)
-                    accepted = 0 <= y < 256
+                    accepted = 0 <= y < 128
                     if accepted:
                         if self.role != "leader":
                             accepted = False

@@ -142,7 +142,7 @@ class ReplicationTests(unittest.TestCase):
         self.start_worker(worker)
         time.sleep(0.05)
         client = DistributedBlockStoreClient("127.0.0.1", port, timeout=1.0)
-        block = (-19, 255, 34, 7)
+        block = (-19, 127, 34, 7)
         try:
             self.assertEqual(client.set_block_world(block), block)
             self.assertEqual(client.snapshot_world(), {block[:3]: block})

@@ -819,7 +819,7 @@ void meshComputeOpen(ConstBlockData blocks, OpenMask& mask) {
         }
     }
 
-    for (int depth = 0; depth < 8 && count; depth++) {
+    for (int depth = 0; depth < CAVE_VISIBLE_DEPTH && count; depth++) {
         int nextCount = 0;
         auto visit = [&](int x, int y, int z) {
             if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_HEIGHT || z < 0 || z >= CHUNK_SIZE) return;

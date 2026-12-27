@@ -49,9 +49,9 @@ void worldInit(uint64_t seed, bool serverChunks = false);
 // true no multiplayer depois que a conexão caiu.
 bool worldConnectionLost();
 
-// Gera (bloqueante) o chunk (cx, cz) e monta a malha dele. Use uma vez no início, no spawn.
-// Retorna false se o chunk não chegou porque a conexão caiu.
-bool worldPreload(int cx, int cz);
+// Gera, ilumina e monta tudo em volta do chunk (cx, cz) antes de retornar.
+// false = conexão perdida. progress (opcional) recebe quantos chunks já estão prontos.
+bool worldPreload(int cx, int cz, int playerY, void (*progress)(int done, int total) = nullptr);
 
 // Chamar uma vez por frame, depois de mover o jogador. Faz um pouco de trabalho
 // (gerar chunk ou montar uma faixa de malha) e libera chunks que saíram da janela.

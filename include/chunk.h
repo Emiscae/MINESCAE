@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 #define CHUNK_SIZE 16
-#define CHUNK_HEIGHT 256
+#define CHUNK_HEIGHT 128   // como na Beta; mudar exige ajustar lightIndex e o servidor
 
 // Geração de terreno de UM chunk. Determinística: o mesmo (chunkX, chunkZ) e a
 // mesma seed sempre produzem os mesmos blocos.

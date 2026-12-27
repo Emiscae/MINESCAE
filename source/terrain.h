@@ -28,6 +28,14 @@ bool prefetchColumn(int chunkX, int chunkZ, int i, int k);
 float mcSin(float v);
 float mcCos(float v);
 
+// Sala candidata a masmorra. carved[x][z]: bit i = o bloco em y-1+i foi aberto por caverna.
+struct DungeonRoom { int x, y, z, rx, rz; uint8_t carved[9][9]; };
+
+// Refaz as cavernas só para marcar o que elas abrem nas salas, inclusive em chunks
+// vizinhos. Um passo por chamada; caveProbeStep() retorna true quando termina.
+void caveProbeBegin(DungeonRoom* rooms, int count);
+bool caveProbeStep();
+
 void populateBegin(int chunkX, int chunkZ, Blocks blocks);
 bool populateStep();
 int populateStage();                      // true quando terminou

@@ -11,6 +11,12 @@
 #define MESH_BAND_COUNT (CHUNK_HEIGHT / MESH_BAND_HEIGHT)
 #define MESH_QUADRANTS 4
 
+// Ocultar cavernas: 1 = ligado (menos polígonos), 0 = desligado (desenha todas).
+#define CAVE_CULLING 1
+// Com o ocultamento ligado: quantos blocos caverna adentro, a partir de uma
+// abertura para o céu, ainda são desenhados. Maior = menos agressivo.
+#define CAVE_VISIBLE_DEPTH 8
+
 typedef uint8_t (*BlockData)[CHUNK_HEIGHT][CHUNK_SIZE];
 typedef const uint8_t (*ConstBlockData)[CHUNK_HEIGHT][CHUNK_SIZE];
 

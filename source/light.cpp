@@ -42,7 +42,7 @@ void spread(int i) {
     static const int step[6][3] = { {-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1} };
     const int level = s_work[i];
     if (level < 2) return;
-    const int x = i >> 12, y = (i >> 4) & 255, z = i & 15;
+    const int x = i >> 11, y = (i >> 4) & 127, z = i & 15;
     for (int d = 0; d < 6; d++) {
         const int nx = x + step[d][0], ny = y + step[d][1], nz = z + step[d][2];
         if (nx < 0 || nx > 15 || nz < 0 || nz > 15 || ny < 0 || ny >= CHUNK_HEIGHT) continue;

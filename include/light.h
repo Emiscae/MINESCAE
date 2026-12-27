@@ -7,7 +7,7 @@
 // em meio byte. 32 KB por chunk, alocados só para os chunks com malha.
 #define LIGHT_BYTES (CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE / 2)
 
-inline int lightIndex(int x, int y, int z) { return (x << 12) | (y << 4) | z; }
+inline int lightIndex(int x, int y, int z) { return (x << 11) | (y << 4) | z; }
 inline int lightGet(const uint8_t* light, int x, int y, int z) {
     const int i = lightIndex(x, y, z);
     return (light[i >> 1] >> ((i & 1) * 4)) & 15;

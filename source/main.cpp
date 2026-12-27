@@ -1,16 +1,21 @@
 #include <nds.h>
+#include <time.h>
+#include "menu.h"
+#include <malloc.h>
 #include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
-#include <limits.h>
 
-#include "texture_bin.h"
+#include "texture_lz_bin.h"
 #include "render.h"
 #include "world.h"
 #include "biome.h"
 #include "multiplayer.h"
 #include "gui.h"
 #include "prof.h"
+#include "physics.h"
+#include "target.h"
+#include "outline.h"
 
 #define EYE_HEIGHT 1.62f
 #define GRAVITY   0.020f
@@ -31,31 +36,62 @@ PrintConsole bottomScreen;
 #define COBWEB_VERTICAL_FACTOR   0.05f
 ///////
 
-const uint64_t WORLD_SEED = 1946820;
+// 0 = seed nova a cada partida offline; outro valor fixa o mundo (bom para testes).
+const uint32_t FIXED_SEED = 0;
+// Tem que ser a mesma do servidor (WORLD_SEED em server.py): define os biomas no cliente.
+const uint32_t SERVER_SEED = 64315;
+
+// Seed a partir da data e hora do relógio do DS.
+static uint32_t clockSeed() {
+    uint32_t v = (uint32_t)time(nullptr);
+    // Embaralha para que segundos vizinhos deem mundos bem diferentes.
+    v = (v ^ (v >> 16)) * 0x7feb352dU;
+    v = (v ^ (v >> 15)) * 0x846ca68bU;
+    return v ^ (v >> 16);
+}
+
+static void showLoading(int done, int total) {
+    iprintf("\x1b[11;6HChunks: %d/%d", done, total);
+}
+
+// Nasce em terra firme, o mais perto possível de (x, z), dentro do que já carregou.
+static void findSpawn(float* x, float* y, float* z) {
+    const int startX = (int)floorf(*x), startZ = (int)floorf(*z);
+    for (int r = 0; r <= 30; r++)
+        for (int dx = -r; dx <= r; dx++)
+            for (int dz = -r; dz <= r; dz++) {
+                if (abs(dx) != r && abs(dz) != r) continue;      // só a borda do anel
+                const int bx = startX + dx, bz = startZ + dz;
+                if (!worldIsLoaded(bx, bz)) continue;
+                int top = CHUNK_HEIGHT - 3;
+                while (top > 0 && !worldIsSolid(bx, top, bz)) top--;
+                if (top < 63 || blockIsLiquid(worldGetBlock(bx, top + 1, bz))) continue;
+                *x = bx + 0.5f;
+                *y = top + 1;
+                *z = bz + 0.5f;
+                return;
+            }
+    // Só água por perto: fica boiando no ponto original.
+    int top = CHUNK_HEIGHT - 3;
+    while (top > 0 && !worldIsSolid(startX, top, startZ)) top--;
+    *y = top + 1 > 64 ? top + 1 : 64;
+}
+
+// Gera o mundo e só retorna com tudo em volta do jogador pronto.
+static bool loadWorld(uint32_t seed, bool server, float* x, float* y, float* z) {
+    consoleClear();
+    iprintf("\x1b[9;7HLoading world...");
+    worldInit(seed, server);
+    if (!worldPreload(0, 0, 64, showLoading)) return false;
+    findSpawn(x, y, z);
+    // O ponto de nascimento pode ter caído em outro chunk: completa a janela dele.
+    return worldPreload((int)floorf(*x) >> 4, (int)floorf(*z) >> 4, (int)*y, showLoading);
+}
 
 int changedBlockX = -1;
 int changedBlockY = -1;
 int changedBlockZ = -1;
 uint8_t changedBlockType = 0;
-
-bool collides(float newX, float newY, float newZ) {
-    int minX = (int)floor(newX - 0.3f);
-    int maxX = (int)floor(newX + 0.3f);
-    int minZ = (int)floor(newZ - 0.3f);
-    int maxZ = (int)floor(newZ + 0.3f);
-    int minY = (int)floor(newY);
-    int maxY = (int)floor(newY + 1.8f);
-
-    for (int xi = minX; xi <= maxX; xi++) {
-        for (int zi = minZ; zi <= maxZ; zi++) {
-            for (int yi = minY; yi <= maxY; yi++) {
-                // Fora da altura do mundo ou em chunk ainda não carregado = sólido
-                if (worldIsSolid(xi, yi, zi)) return true;
-            }
-        }
-    }
-    return false;
-}
 
 // true se alguma parte do corpo do jogador está dentro de uma teia.
 // A margem evita contar um bloco em que o jogador apenas encosta.
@@ -120,41 +156,23 @@ void getLookDirection(float camRotX, float camRotY, float* dirX, float* dirY, fl
     *dirZ = -cosf(radY) * cosf(radX);
 }
 
-// Retorna true se encontrou e quebrou um bloco
-bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY) {
+// Bloco que o jogador está mirando, a partir dos olhos.
+bool lookedAtBlock(float x, float y, float z, float camRotX, float camRotY, BlockHit* hit) {
     float dirX, dirY, dirZ;
     getLookDirection(camRotX, camRotY, &dirX, &dirY, &dirZ);
+    return raycastBlock(x, y + EYE_HEIGHT, z, dirX, dirY, dirZ, hit);
+}
 
-    // Ponto de partida do raio: os olhos do jogador
-    float rayX = playerX;
-    float rayY = playerY + EYE_HEIGHT;
-    float rayZ = playerZ;
-
-    float maxDistance = 5.0f; // Alcance do clique (em blocos)
-    float step = 0.05f;       // Precisão do raio (passos de 0.05 blocos)
-    
-    for (float dist = 0; dist < maxDistance; dist += step) {
-        rayX += dirX * step;
-        rayY += dirY * step;
-        rayZ += dirZ * step;
-
-        // Converte a posição atual do raio para coordenadas inteiras do bloco
-        int blockX = (int)floor(rayX);
-        int blockY = (int)floor(rayY);
-        int blockZ = (int)floor(rayZ);
-
-        // Se encontrar qualquer bloco diferente de 0 (Ar). Chunks não carregados contam como ar.
-        const uint8_t hit = worldGetBlock(blockX, blockY, blockZ);
-        if (hit != 0 && !blockIsLiquid(hit)) {                 // o raio atravessa a água
-            worldSetBlock(blockX, blockY, blockZ, 0); // Quebra o bloco!
-            changedBlockX = blockX;
-            changedBlockY = blockY;
-            changedBlockZ = blockZ;
-            changedBlockType = 0;
-            return true; // Sucesso
-        }
-    }
-    return false; // Nenhum bloco no alcance
+// Retorna true se encontrou e quebrou um bloco
+bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY) {
+    BlockHit hit;
+    if (!lookedAtBlock(playerX, playerY, playerZ, camRotX, camRotY, &hit)) return false;
+    if (!worldSetBlock(hit.x, hit.y, hit.z, AIR)) return false;
+    changedBlockX = hit.x;
+    changedBlockY = hit.y;
+    changedBlockZ = hit.z;
+    changedBlockType = AIR;
+    return true;
 }
 
 const uint8_t buildableBlocks[] = {1, 2, 3, 4, 5, 6, 7, 8, WATER, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, SANDSTONE, LAVA, COAL_ORE, IRON_ORE, GOLD_ORE, DIAMOND_ORE, REDSTONE_ORE, LAPIS_ORE, BIRCH_LOG, BIRCH_LEAVES, SPRUCE_LOG, SPRUCE_LEAVES, TALL_GRASS, DEAD_BUSH, DANDELION, ROSE, BROWN_MUSHROOM, RED_MUSHROOM, SUGAR_CANE, PUMPKIN, SNOW_LAYER, FERN, BRICKS, MOSSY_COBBLE, BOOKSHELF, CRAFTING_TABLE, FURNACE, FURNACE_LIT, DISPENSER, CHEST, NOTE_BLOCK, JUKEBOX, SPAWNER, NETHERRACK, SOUL_SAND, GLOWSTONE, JACK_O_LANTERN, LAPIS_BLOCK, DOUBLE_SLAB, PISTON, STICKY_PISTON, STONE_SLAB, FARMLAND, CAKE, BED, TORCH, REDSTONE_TORCH, LEVER, LADDER, WOOD_DOOR, IRON_DOOR, TRAPDOOR, RAIL, POWERED_RAIL, DETECTOR_RAIL, REPEATER, REDSTONE_WIRE, OAK_SAPLING, SPRUCE_SAPLING, BIRCH_SAPLING, WHEAT};
@@ -163,94 +181,90 @@ static_assert(sizeof(buildableBlocks) / sizeof(buildableBlocks[0]) == sizeof(blo
 int currentBlockIndex = 0;
 
 bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY, uint8_t blockType) {
-    float dirX, dirY, dirZ;
-    getLookDirection(camRotX, camRotY, &dirX, &dirY, &dirZ);
+    BlockHit hit;
+    if (!lookedAtBlock(playerX, playerY, playerZ, camRotX, camRotY, &hit)) return false;
 
-    float rayX = playerX;
-    float rayY = playerY + EYE_HEIGHT;
-    float rayZ = playerZ;
+    // Na neve o bloco entra no lugar dela; nos outros, do lado da face mirada.
+    const bool replace = hit.block == SNOW_LAYER;
+    if (!replace && !hit.nx && !hit.ny && !hit.nz) return false;
+    const int px = hit.x + (replace ? 0 : hit.nx);
+    const int py = hit.y + (replace ? 0 : hit.ny);
+    const int pz = hit.z + (replace ? 0 : hit.nz);
+    const uint8_t there = worldGetBlock(px, py, pz);
+    if (!replace && there != AIR && there != SNOW_LAYER && !blockIsLiquid(there)) return false;
 
-    float maxDistance = 5.0f;
-    float step = 0.05f;
+    Aabb box;
+    const bool intersects =
+        blockCollisionBox(blockType, px, py, pz, &box) &&
+        playerX - PLAYER_HALF_WIDTH < box.x1 && playerX + PLAYER_HALF_WIDTH > box.x0 &&
+        playerY < box.y1 && playerY + PLAYER_HEIGHT > box.y0 &&
+        playerZ - PLAYER_HALF_WIDTH < box.z1 && playerZ + PLAYER_HALF_WIDTH > box.z0;
 
-    int lastBlockX = INT_MIN;
-    int lastBlockY = INT_MIN;
-    int lastBlockZ = INT_MIN;
-
-    for (float dist = 0; dist < maxDistance; dist += step) {
-        rayX += dirX * step;
-        rayY += dirY * step;
-        rayZ += dirZ * step;
-
-        int blockX = (int)floor(rayX);
-        int blockY = (int)floor(rayY);
-        int blockZ = (int)floor(rayZ);
-
-        const uint8_t hit = worldGetBlock(blockX, blockY, blockZ);
-        if (hit != 0 && !blockIsLiquid(hit)) {                 // coloca dentro da água
-            if (lastBlockX != INT_MIN) {
-                float pMinX = playerX - 0.3f;
-                float pMaxX = playerX + 0.3f;
-                float pMinZ = playerZ - 0.3f;
-                float pMaxZ = playerZ + 0.3f;
-                float pMinY = playerY;
-                float pMaxY = playerY + 1.8f;
-
-                float bMinX = (float)lastBlockX;
-                float bMaxX = (float)(lastBlockX + 1);
-                float bMinZ = (float)lastBlockZ;
-                float bMaxZ = (float)(lastBlockZ + 1);
-                float bMinY = (float)lastBlockY;
-                float bMaxY = (float)(lastBlockY + 1);
-
-                bool intersects = (pMinX < bMaxX && pMaxX > bMinX) &&
-                                  (pMinY < bMaxY && pMaxY > bMinY) &&
-                                  (pMinZ < bMaxZ && pMaxZ > bMinZ);
-
-                // Blocos sem colisão podem ser colocados onde o jogador está.
-                const bool door = blockType == WOOD_DOOR || blockType == IRON_DOOR;
-                if (door && worldGetBlock(lastBlockX, lastBlockY + 1, lastBlockZ) != AIR) return false;
-                if ((blockIsPassable(blockType) || !intersects) && worldSetBlock(lastBlockX, lastBlockY, lastBlockZ, blockType)) {
-                    if (door) worldSetBlock(lastBlockX, lastBlockY + 1, lastBlockZ, blockType + 1);
-                    changedBlockX = lastBlockX;
-                    changedBlockY = lastBlockY;
-                    changedBlockZ = lastBlockZ;
-                    changedBlockType = blockType;
-                    return true;
-                }
-            }
-            return false;
-        }
-        lastBlockX = (int)floor(rayX);
-        lastBlockY = (int)floor(rayY);
-        lastBlockZ = (int)floor(rayZ);
+    // Blocos sem colisão podem ser colocados onde o jogador está.
+    const bool door = blockType == WOOD_DOOR || blockType == IRON_DOOR;
+    if (door && worldGetBlock(px, py + 1, pz) != AIR) return false;
+    if (!intersects && worldSetBlock(px, py, pz, blockType)) {
+        if (door) worldSetBlock(px, py + 1, pz, blockType + 1);
+        changedBlockX = px;
+        changedBlockY = py;
+        changedBlockZ = pz;
+        changedBlockType = blockType;
+        return true;
     }
     return false;
 }
 
-bool hasFloor(float x, float y, float z) {
-    const float halfWidth = 0.3f;
-    const int minX = (int)floor(x - halfWidth);
-    const int maxX = (int)floor(x + halfWidth);
-    const int minZ = (int)floor(z - halfWidth);
-    const int maxZ = (int)floor(z + halfWidth);
-    const int yi = (int)floor(y - 0.1f);
+// RAM livre: o que o heap ainda pode crescer + blocos já liberados dentro dele.
+static void printRam() {
+    const struct mallinfo info = mallinfo();
+    const int totalKb = isDSiMode() ? 16384 : 4096;
+    const int freeKb = (int)((getHeapLimit() - getHeapEnd()) + info.fordblks) / 1024;
+    iprintf("RAM: %d/%d KB\n", totalKb - freeKb, totalKb);
+    iprintf("Free: %d KB  Heap: %d KB\n", freeKb, (int)info.uordblks / 1024);
+}
 
-    for (int xi = minX; xi <= maxX; ++xi) {
-        for (int zi = minZ; zi <= maxZ; ++zi) {
-            if (worldIsSolid(xi, yi, zi)) return true;
+// Cópia na RAM só dos dois tiles animados (água e lava); o atlas fica só na VRAM.
+static u16 s_waterTile[16 * 16], s_lavaTile[16 * 16];
+
+// LZ77 (formato da BIOS do DS): 4 bytes de cabeçalho com o tamanho, depois blocos
+// de 8 itens, cada um um byte literal ou uma cópia (tamanho 3..18, distância 1..4096).
+static void lzDecompress(const u8* in, u8* out) {
+    const u32 size = in[1] | (in[2] << 8) | (in[3] << 16);
+    in += 4;
+    u32 done = 0;
+    while (done < size) {
+        u8 flags = *in++;
+        for (int i = 0; i < 8 && done < size; i++, flags <<= 1) {
+            if (!(flags & 0x80)) { out[done++] = *in++; continue; }
+            const int length = (in[0] >> 4) + 3;
+            const int distance = (((in[0] & 15) << 8) | in[1]) + 1;
+            in += 2;
+            for (int n = 0; n < length && done < size; n++, done++) out[done] = out[done - distance];
         }
     }
-    return false;
-} 
+}
+
+// Abre o atlas num buffer temporário, envia para a VRAM e libera a RAM.
+static bool loadTexture() {
+    u16* atlas = (u16*)malloc(256 * 256 * sizeof(u16));
+    if (!atlas) return false;
+    lzDecompress((const u8*)texture_lz_bin, (u8*)atlas);
+    for (int row = 0; row < 16; row++)
+        for (int col = 0; col < 16; col++) {
+            s_waterTile[row * 16 + col] = atlas[(13 * 16 + row) * 256 + 15 * 16 + col];
+            s_lavaTile[row * 16 + col] = atlas[(14 * 16 + row) * 256 + 13 * 16 + col];
+        }
+    glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_256, TEXTURE_SIZE_256, 0, TEXGEN_TEXCOORD, (u8*)atlas);
+    free(atlas);
+    return true;
+}
 
 // Faz o tile do atlas "correr": copia 16x16 texels deslocados de `shift` linhas.
-static void scrollTile(u16* vram, int tileX, int tileY, int shift) {
-    const u16* source = (const u16*)texture_bin;
+static void scrollTile(u16* vram, const u16* source, int tileX, int tileY, int shift) {
     const int origin = tileY * 16 * 256 + tileX * 16;
     for (int row = 0; row < 16; row++)
         for (int col = 0; col < 16; col++)
-            vram[origin + row * 256 + col] = source[origin + ((row - shift) & 15) * 256 + col];
+            vram[origin + row * 256 + col] = source[((row - shift) & 15) * 16 + col];
 }
 
 // Só reescreve 512 bytes quando o quadro muda (água 7,5x/s, lava 2,5x/s).
@@ -261,8 +275,8 @@ void animateLiquids(int textureID, uint32_t vblanks) {
     u16* vram = (u16*)glGetTexturePointer(textureID);
     if (!vram) return;
     vramSetBankA(VRAM_A_LCD);
-    if (water != lastWater) scrollTile(vram, 15, 13, water);
-    if (lava != lastLava) scrollTile(vram, 13, 14, lava);
+    if (water != lastWater) scrollTile(vram, s_waterTile, 15, 13, water);
+    if (lava != lastLava) scrollTile(vram, s_lavaTile, 13, 14, lava);
     vramSetBankA(VRAM_A_TEXTURE);
     lastWater = water;
     lastLava = lava;
@@ -290,14 +304,6 @@ void initBottomScreen() {
 
     // Fundo cinza escuro
     BG_PALETTE_SUB[0] = RGB15(16, 16, 16);
-
-    bgInitSub(
-        3,
-        BgType_Bmp16,
-        BgSize_B16_256x256,
-        0,
-        0
-    );
 }
 
 static volatile uint32_t s_vblanks = 0;
@@ -338,11 +344,7 @@ int main()
     glGenTextures(1, &textureID);
     glBindTexture(0, textureID);
 
-    glTexImage2D(
-        0, 0, GL_RGBA,
-        TEXTURE_SIZE_256, TEXTURE_SIZE_256,
-        0, TEXGEN_TEXCOORD, (u8*)texture_bin
-    );
+    loadTexture();
 
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -353,73 +355,39 @@ int main()
         0.0, 1.0, 0.0
     );
 
-    //consoleDemoInit();
+    glFlush(0);                          // tela de cima limpa enquanto o menu está aberto
 
-    iprintf("Multiplayer Server\n");
-    iprintf("Connect? <A> Yes <B> No");
-    while(pmMainLoop()){
-        scanKeys();
-        u16 keysM = keysDown();
-
-        if (keysM & KEY_A){
-            consoleClear();
-            iprintf("Connecting to multiplayer server...\n");
-            if(!multiplayerInit()){
-                consoleClear();
-                iprintf("Failed to connect to server.\n");
-                iprintf("Press <A> to try again\n or <B> to continue offline.\n");
-                bool retryConnection = false;
-                bool continueOffline = false;
-                while(pmMainLoop()){
-                    scanKeys();
-                    u16 retryKeys = keysDown();
-                    if(retryKeys & KEY_A){
-                        retryConnection = true;
-                        break;
-                    }
-                    if(retryKeys & KEY_B){
-                        continueOffline = true;
-                        break;
-                    }
-                }
-                if(continueOffline){
-                    consoleClear();
-                    iprintf("Generating spawn chunk...\n");
-                    worldInit(WORLD_SEED);
-                    worldPreload(0, 0);
-                    break;
-                }
-                if(retryConnection) continue;
-            }
-            consoleClear();
-            iprintf("Waiting for spawn chunk...\n");
-            worldInit(WORLD_SEED, true);
-            if (!worldPreload(0, 0)) {
-                iprintf("Connection lost.\nPress <START> to exit.\n");
-                while (pmMainLoop()) {
-                    scanKeys();
-                    if (keysDown() & KEY_START) break;
-                    swiWaitForVBlank();
-                }
-                return 0;
-            }
+    uint32_t seed = 0;
+    bool server = false;
+    while (true) {
+        const int mode = menuChoose("MINESCAE", "Singleplayer", "Multiplayer");
+        if (mode < 0) return 0;
+        if (mode == 0) {
+            seed = FIXED_SEED ? FIXED_SEED : clockSeed();
             break;
         }
-        if (keysM & KEY_B){
+        bool connected = false;
+        while (true) {
             consoleClear();
-            iprintf("Generating spawn chunk...\n");
-            worldInit(WORLD_SEED);
-            worldPreload(0, 0);   // o resto do mundo é gerado aos poucos, conforme o jogador anda
-            break;
+            iprintf("Connecting to server...\n");
+            connected = multiplayerInit();
+            if (connected || menuChoose("Failed to connect", "Try again", "Back") != 0) break;
         }
+        if (connected) { seed = SERVER_SEED; server = true; break; }
     }
+
+    if (!loadWorld(seed, server, &x, &y, &z)) {
+        iprintf("\nConnection lost.\nPress <START> to exit.\n");
+        while (pmMainLoop()) {
+            scanKeys();
+            if (keysDown() & KEY_START) break;
+            swiWaitForVBlank();
+        }
+        return 0;
+    }
+    consoleClear();
 
     multiplayerWorldReady();
-
-    // O relevo agora varia: nasce em cima do bloco sólido mais alto da coluna.
-    for (int top = CHUNK_HEIGHT - 2; top > 0; top--) {
-        if (worldIsSolid((int)floorf(x), top, (int)floorf(z))) { y = top + 1; break; }
-    }
 
     profInit();
     irqSet(IRQ_VBLANK, countVBlank);
@@ -487,34 +455,6 @@ int main()
             const bool inWeb = touchingCobweb(x, y, z);
             if (inWeb) velocityY *= COBWEB_VERTICAL_FACTOR;
 
-            // Tenta mover no eixo Y
-            float newY = y + velocityY;
-
-            if (velocityY <= 0) {
-                // Descendo ou parado: verifica se há chão embaixo do novo Y
-                if (hasFloor(x, newY, z)) {
-                    int yi = (int)floor(newY - 0.1f);
-                    y = (float)(yi + 1); // Posiciona exatamente no topo do bloco detector
-                    velocityY = 0;
-                    isGrounded = true;
-                } else {
-                    y = newY;
-                    isGrounded = false;
-                }
-            } 
-            else if (velocityY > 0) {
-                // Subindo: verifica colisão com o teto (topo da cabeça)
-                if (collides(x, newY, z)) {
-                    velocityY = 0; // Bateu no teto, interrompe a subida
-                } else {
-                    y = newY;
-                }
-                isGrounded = false;
-            }
-
-            // A teia não deixa acumular velocidade de queda nem de pulo.
-            if (inWeb) velocityY = 0;
-
             // ==========================================
             // 3. MOVIMENTAÇÃO LATERAL (EIXOS X / Z)
             // ==========================================
@@ -526,34 +466,35 @@ int main()
             if (keys & KEY_LEFT) {  moveX -= rightX;   moveZ -= rightZ;   }
             if (keys & KEY_RIGHT) { moveX += rightX;   moveZ += rightZ;   }
 
-            // Aplica movimento com checagem de colisão deslizante (Separada por eixo)
+            // Soma o movimento do jogador e a correnteza, e resolve tudo de uma vez.
+            float deltaX = 0.0f, deltaZ = 0.0f;
             if (moveX != 0.0f || moveZ != 0.0f) {
                 const float speed = inWeb ? moveSpeed * COBWEB_HORIZONTAL_FACTOR :
                                     inLava ? moveSpeed * 0.3f :
                                     inWater ? moveSpeed * 0.45f : moveSpeed;
-                float targetX = x + moveX * speed;
-                if (!collides(targetX, y, z)) {
-                    x = targetX;
-                }
-            
-                float targetZ = z + moveZ * speed;
-                if (!collides(x, y, targetZ)) {
-                    z = targetZ;
-                }
+                deltaX = moveX * speed;
+                deltaZ = moveZ * speed;
+            }
+            if (inWater) {                       // correnteza
+                float flowX, flowZ;
+                waterFlow((int)floorf(x), (int)floorf(y + 0.4f), (int)floorf(z), &flowX, &flowZ);
+                deltaX += flowX * 0.023f;
+                deltaZ += flowZ * 0.023f;
+            }
 
+            bool hitY = false;
+            isGrounded = movePlayer(&x, &y, &z, deltaX, velocityY, deltaZ, isGrounded, &hitY);
+            if (hitY) velocityY = 0;             // bateu no chão ou no teto
+            // A teia não deixa acumular velocidade de queda nem de pulo.
+            if (inWeb) velocityY = 0;
+
+            if (moveX != 0.0f || moveZ != 0.0f) {
                 // Nadando contra uma borda com START: pulo para sair do líquido.
                 if (inLiquid && (keys & KEY_START) &&
                     (canClimbOut(x, y, z, moveX * 0.1f, 0) || canClimbOut(x, y, z, 0, moveZ * 0.1f))) {
                     velocityY = 0.235f;          // sobe cerca de 1,1 bloco com a gravidade normal
                     climbing = true;
                 }
-            }
-
-            if (inWater) {                       // correnteza
-                float flowX, flowZ;
-                waterFlow((int)floorf(x), (int)floorf(y + 0.4f), (int)floorf(z), &flowX, &flowZ);
-                if (!collides(x + flowX * 0.023f, y, z)) x += flowX * 0.023f;
-                if (!collides(x, y, z + flowZ * 0.023f)) z += flowZ * 0.023f;
             }
         }
 
@@ -628,6 +569,8 @@ int main()
         // ==========================================
         glBindTexture(0, textureID);
         const uint32_t drawStart = profNow();
+        BlockHit looked;                 // antes do mundo: não some se faltar polígono
+        if (lookedAtBlock(x, y, z, camRotX, camRotY, &looked)) drawBlockOutline(looked);
         worldRender(x, y, z, camRotX, camRotY);
         profAdd(PROF_DRAW, drawStart);
         multiplayerRenderPlayers();
@@ -661,7 +604,8 @@ int main()
             (multiplayerConnected() ? "online" : "connecting") :
             (worldConnectionLost() ? "LOST" : "offline"),
             multiplayerPlayerId());
-        iprintf("Mode: %s\n", isDSiMode() ? "DSi" : "DS");
+        iprintf("Mode: %s  Seed: %lu\n", isDSiMode() ? "DSi" : "DS", (unsigned long)seed);
+        printRam();
         profPrint();
     }
 

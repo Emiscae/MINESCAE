@@ -195,7 +195,7 @@ class RelayIntegrationTests(unittest.TestCase):
                 return bytes([1]) * CHUNK_BYTES
 
         self.server._chunk_generator = FakeGenerator()
-        self.server._blocks[(-1, 255, -17)] = (-1, 255, -17, 9)
+        self.server._blocks[(-1, 127, -17)] = (-1, 127, -17, 9)
         client = socket.create_connection(self.server.address, timeout=2)
         client.settimeout(2)
         self.clients.append(client)
@@ -211,7 +211,7 @@ class RelayIntegrationTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<hhB", packet, 1), (chunk_x, chunk_z, segment))
             generated.extend(packet[6:])
 
-        edit_offset = ((15 * CHUNK_HEIGHT + 255) * 16) + 15
+        edit_offset = ((15 * CHUNK_HEIGHT + 127) * 16) + 15
         self.assertEqual(len(generated), CHUNK_BYTES)
         self.assertEqual(generated[edit_offset], 9)
         self.assertEqual(generated[edit_offset - 1], 1)
