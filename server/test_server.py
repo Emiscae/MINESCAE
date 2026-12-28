@@ -14,6 +14,10 @@ from server import (
     CHUNK_HEIGHT,
     CHUNK_SEGMENT_BYTES,
     HostChunkGenerator,
+    CLIENT_SKIN,
+    SERVER_SKIN,
+    SKIN_SEGMENT_BYTES,
+    SKIN_SEGMENTS,
     SERVER_BLOCK,
     SERVER_CHUNK_DATA,
     SERVER_PLAYER,
@@ -50,7 +54,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(remainder, bytearray((CLIENT_PLAYER, 1, 2)))
 
     def test_extract_packets_reads_concatenated_frames(self):
-        first = bytes((CLIENT_PLAYER,)) + struct.pack("<hhh", 100, 200, -300)
+        first = bytes((CLIENT_PLAYER,)) + struct.pack("<hhhBb", 100, 200, -300, 64, -10)
         second = bytes((CLIENT_BLOCK, 1, 2, 3, 0))
         packets, remainder = extract_packets(bytearray(first + second))
         self.assertEqual(packets, [first, second])
@@ -68,10 +72,10 @@ class ProtocolTests(unittest.TestCase):
         server = RelayServer()
         peer = Peer(1, SinkConnection(), ("127.0.0.1", 1), world_protocol=True)
         server._clients[peer.player_id] = peer
-        server._handle_packet(peer, bytes((CLIENT_PLAYER,)) + struct.pack("<hhh", 100, 200, 300))
+        server._handle_packet(peer, bytes((CLIENT_PLAYER,)) + struct.pack("<hhhBb", 100, 200, 300, 64, -10))
 
         self.assertFalse(peer.ready)
-        self.assertEqual(server._positions[peer.player_id], (100, 200, 300))
+        self.assertEqual(server._positions[peer.player_id], (100, 200, 300, 64, -10))
 
         server._handle_packet(peer, bytes((CLIENT_WORLD_READY,)))
         self.assertTrue(peer.ready)
@@ -165,16 +169,37 @@ class RelayIntegrationTests(unittest.TestCase):
         client.sendall(bytes((CLIENT_WORLD_READY,)))
         return client, header[1]
 
+    def test_skin_reaches_connected_and_late_players(self):
+        first, first_id = self.connect_player()
+        second, _ = self.connect_player()
+        skin = bytes(range(256)) * 16
+
+        for i in range(SKIN_SEGMENTS):
+            part = skin[i * SKIN_SEGMENT_BYTES:(i + 1) * SKIN_SEGMENT_BYTES]
+            first.sendall(bytes((CLIENT_SKIN, i)) + part)
+
+        def receive_skin(client):
+            data = bytearray()
+            for i in range(SKIN_SEGMENTS):
+                header = receive_exact(client, 3)
+                self.assertEqual(header, bytes((SERVER_SKIN, first_id, i)))
+                data += receive_exact(client, SKIN_SEGMENT_BYTES)
+            return bytes(data)
+
+        self.assertEqual(receive_skin(second), skin)
+        third, _ = self.connect_player()
+        self.assertEqual(receive_skin(third), skin)
+
     def test_players_and_block_edits_reach_late_joiner(self):
         first, first_id = self.connect_player()
-        first.sendall(bytes((CLIENT_PLAYER,)) + struct.pack("<hhh", 100, 6500, 500))
+        first.sendall(bytes((CLIENT_PLAYER,)) + struct.pack("<hhhBb", 100, 6500, 500, 64, -10))
         first.sendall(bytes((CLIENT_BLOCK, 4, 63, 5, 3)))
 
         second, second_id = self.connect_player()
         self.assertNotEqual(first_id, second_id)
-        player = receive_exact(second, 8)
+        player = receive_exact(second, 10)
         self.assertEqual(player[0:2], bytes((SERVER_PLAYER, first_id)))
-        self.assertEqual(struct.unpack_from("<hhh", player, 2), (100, 6500, 500))
+        self.assertEqual(struct.unpack_from("<hhhBb", player, 2), (100, 6500, 500, 64, -10))
         self.assertEqual(receive_exact(second, 7), bytes((SERVER_WORLD_BLOCK, 4, 0, 63, 5, 0, 3)))
 
     def test_global_block_edits_reach_peers_and_late_joiners(self):

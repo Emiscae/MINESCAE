@@ -36,6 +36,10 @@ CHUNK_SIZE = 16
 CHUNK_HEIGHT = 128
 CHUNK_BYTES = CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE
 CHUNK_SEGMENT_BYTES = 256
+CLIENT_SKIN = 0x07
+SERVER_SKIN = 0x87
+SKIN_SEGMENT_BYTES = 128
+SKIN_SEGMENTS = 64 * 32 * 2 // SKIN_SEGMENT_BYTES
 WORLD_SEED = 64315
 
 WORKER_SNAPSHOT = 0x01
@@ -50,11 +54,12 @@ MAX_WORKER_MESSAGE = 1_000_000
 
 CLIENT_PACKET_LENGTHS = {
     CLIENT_HELLO: 1,
-    CLIENT_PLAYER: 7,
+    CLIENT_PLAYER: 9,          # x, y, z, yaw (0..255 = volta), pitch (graus)
     CLIENT_BLOCK: 5,
     CLIENT_WORLD_BLOCK: 7,
     CLIENT_WORLD_READY: 1,
     CLIENT_CHUNK_REQUEST: 5,
+    CLIENT_SKIN: 2 + SKIN_SEGMENT_BYTES,     # número do trecho + dados
 }
 
 
@@ -368,6 +373,7 @@ class RelayServer:
         self._lock = threading.Lock()
         self._clients = {}
         self._positions = {}
+        self._skins = {}          # id -> pacotes prontos da skin
         self._blocks = {}
         self._blocks_host = blocks_host
         self._blocks_port = blocks_port
@@ -451,7 +457,7 @@ class RelayServer:
             if positions:
                 formatted = ", ".join(
                     f"jogador {player_id}: ({x / 100:.2f}, {y / 100:.2f}, {z / 100:.2f})"
-                    for player_id, (x, y, z) in positions
+                    for player_id, (x, y, z, *_) in positions
                 )
                 print(
                     f"Posições dos jogadores: {formatted}",
@@ -490,10 +496,12 @@ class RelayServer:
             peer.world_protocol = world_protocol
             peer.send_lock.acquire()
             packets = [
-                struct.pack("<BBhhh", SERVER_PLAYER, existing_id, *position)
+                struct.pack("<BBhhhBb", SERVER_PLAYER, existing_id, *position)
                 for existing_id, position in sorted(self._positions.items())
                 if existing_id != peer.player_id
             ]
+            packets += [skin for existing_id, skin in sorted(self._skins.items())
+                        if existing_id != peer.player_id]
             for x, y, z, block in self._blocks.values():
                 if world_protocol:
                     packets.append(bytes((SERVER_WORLD_BLOCK,)) + struct.pack("<hBhB", x, y, z, block))
@@ -511,6 +519,7 @@ class RelayServer:
                 return
             del self._clients[peer.player_id]
             self._positions.pop(peer.player_id, None)
+            self._skins.pop(peer.player_id, None)
             recipients = list(self._clients.values())
         packet = bytes((SERVER_PLAYER_LEFT, peer.player_id))
         self._broadcast_to(recipients, packet)
@@ -530,8 +539,8 @@ class RelayServer:
     def _handle_packet(self, peer, packet):
         packet_type = packet[0]
         if packet_type == CLIENT_PLAYER:
-            position = struct.unpack_from("<hhh", packet, 1)
-            update = struct.pack("<BBhhh", SERVER_PLAYER, peer.player_id, *position)
+            position = struct.unpack_from("<hhhBb", packet, 1)
+            update = struct.pack("<BBhhhBb", SERVER_PLAYER, peer.player_id, *position)
             with self._lock:
                 if self._clients.get(peer.player_id) is not peer:
                     return
@@ -550,10 +559,37 @@ class RelayServer:
             self._handle_block_edit(peer, x, y, z, block, world_protocol=True)
         elif packet_type == CLIENT_WORLD_READY:
             self._ready_peer(peer, True)
+        elif packet_type == CLIENT_SKIN:
+            self._handle_skin(peer, packet[1], bytes(packet[2:]))
         elif packet_type == CLIENT_CHUNK_REQUEST:
             chunk_x, chunk_z = struct.unpack_from("<hh", packet, 1)
             peer.world_protocol = True
             self._send_chunk(peer, chunk_x, chunk_z)
+
+    def _handle_skin(self, peer, segment, data):
+        """Junta a skin de um jogador; completa, repassa aos outros. Só fica na memória."""
+        with self._lock:
+            if self._clients.get(peer.player_id) is not peer:
+                return
+            if segment == 0:
+                peer.skin_upload = bytearray()
+            upload = getattr(peer, "skin_upload", None)
+            if upload is None or segment != len(upload) // SKIN_SEGMENT_BYTES:
+                return
+            upload += data
+            if segment != SKIN_SEGMENTS - 1:
+                return
+            packets = self._skin_packets(peer.player_id, bytes(upload))
+            self._skins[peer.player_id] = packets
+            peer.skin_upload = None
+            recipients = [client for client in self._clients.values() if client is not peer and client.ready]
+        self._broadcast_to(recipients, packets)
+
+    @staticmethod
+    def _skin_packets(player_id, skin):
+        return b"".join(
+            bytes((SERVER_SKIN, player_id, i)) + skin[i * SKIN_SEGMENT_BYTES:(i + 1) * SKIN_SEGMENT_BYTES]
+            for i in range(SKIN_SEGMENTS))
 
     def _chunk_blocks(self, key):
         """Terreno gerado (sem edições), com cache."""

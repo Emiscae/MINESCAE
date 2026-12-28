@@ -41,6 +41,10 @@ void DisplayListBuilder::color(u16 rgb15) {
     push(FIFO_COLOR, rgb15);
 }
 
+void DisplayListBuilder::texFormat(u32 format) {
+    push(FIFO_TEX_FORMAT, format);
+}
+
 void DisplayListBuilder::texCoordPacked(u32 packedUV) { push(FIFO_TEX_COORD, packedUV); }
 
 void DisplayListBuilder::end() {}

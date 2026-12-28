@@ -787,15 +787,13 @@ void worldRender(float playerX, float playerY, float playerZ, float camRotX, flo
     int minBand = minY / MESH_BAND_HEIGHT;
     int maxBand = maxY / MESH_BAND_HEIGHT;
 
+    // Chunk a chunk, do mais perto ao mais longe, com os blocos e depois as plantas e
+    // líquidos de cada um: o que falta de polígono é sempre o mais distante.
     for (int i = 0; i < count; i++) {
         Slot* s = order[i];
-        if (!meshDraw(s->mesh, s->cx * CHUNK_SIZE, s->cz * CHUNK_SIZE, minBand, maxBand, view)) break;
-    }
-
-    // Crossed Mesh depois de todo o terreno: se faltar polígono, somem as teias antes.
-    for (int i = 0; i < count; i++) {
-        Slot* s = order[i];
-        if (!meshDrawCrossed(s->mesh, s->cx * CHUNK_SIZE, s->cz * CHUNK_SIZE, minBand, maxBand, view)) break;
+        const int ox = s->cx * CHUNK_SIZE, oz = s->cz * CHUNK_SIZE;
+        if (!meshDraw(s->mesh, ox, oz, minBand, maxBand, view)) break;
+        if (!meshDrawCrossed(s->mesh, ox, oz, minBand, maxBand, view)) break;
     }
 
     // Restaura o estado dos blocos convencionais (e do que for desenhado depois).

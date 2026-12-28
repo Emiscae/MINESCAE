@@ -12,6 +12,7 @@
 
 #include "multiplayer.h"
 #include "multiplayer_config.h"
+#include "player_model.h"
 #include "world.h"
 
 namespace {
@@ -27,6 +28,10 @@ const int kPacketRemoteBlock = 0x83;
 const int kPacketPlayerLeft = 0x84;
 const int kPacketRemoteWorldBlock = 0x85;
 const int kPacketChunkData = 0x86;
+const int kPacketSkin = 0x07;
+const int kPacketRemoteSkin = 0x87;
+const int kSkinBytes = 64 * 32 * 2;
+const int kSkinSegmentBytes = 128;
 const int kReceiveBufferSize = 1024;
 const int kChunkByteCount = CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE;
 const int kChunkSegmentBytes = 256;
@@ -41,6 +46,7 @@ int receiveLength = 0;
 int frameCounter = 0;
 MultiplayerPlayer remotePlayers[MULTIPLAYER_MAX_PLAYERS + 1] = {};
 uint8_t receivedChunk[kChunkByteCount];
+uint8_t remoteSkins[MULTIPLAYER_MAX_PLAYERS + 1][kSkinBytes] __attribute__((aligned(4)));
 int requestedChunkX = 0;
 int requestedChunkZ = 0;
 int receivedChunkSegments = 0;
@@ -69,11 +75,12 @@ void writeInt16(uint8_t* data, int16_t value) {
 int packetLength(uint8_t type) {
     switch (type) {
         case kPacketWelcome: return 2;
-        case kPacketRemotePlayer: return 8;
+        case kPacketRemotePlayer: return 10;
         case kPacketRemoteBlock: return 5;
         case kPacketPlayerLeft: return 2;
         case kPacketRemoteWorldBlock: return 7;
         case kPacketChunkData: return 6 + kChunkSegmentBytes;
+        case kPacketRemoteSkin: return 3 + kSkinSegmentBytes;
         default: return -1;
     }
 }
@@ -112,6 +119,16 @@ void processPacket(const uint8_t* packet) {
         remotePlayers[id].x = readInt16(packet + 2) / 100.0f;
         remotePlayers[id].y = readInt16(packet + 4) / 100.0f;
         remotePlayers[id].z = readInt16(packet + 6) / 100.0f;
+        remotePlayers[id].yaw = packet[8] * (6.2831853f / 256.0f);
+        // O byte do pitch vem em passos de 3 graus, com +64 quando está agachado.
+        const int look = (int8_t)packet[9];
+        remotePlayers[id].sneaking = look >= 48;
+        remotePlayers[id].pitch = (look - (look >= 48 ? 64 : 0)) * 3;
+    } else if (packet[0] == kPacketRemoteSkin && id > 0 && id <= MULTIPLAYER_MAX_PLAYERS) {
+        const int segment = packet[2];
+        if (segment >= kSkinBytes / kSkinSegmentBytes) return;
+        memcpy(remoteSkins[id] + segment * kSkinSegmentBytes, packet + 3, kSkinSegmentBytes);
+        if (segment == kSkinBytes / kSkinSegmentBytes - 1) playerModelSetSkin(id, remoteSkins[id]);
     } else if (packet[0] == kPacketRemoteBlock) {
         // O protocolo usa coordenadas locais do chunk (0,0), que coincidem com as do mundo.
         // allowUnloaded: se o jogador estiver longe, a edição é aplicada quando o chunk carregar.
@@ -138,6 +155,7 @@ void processPacket(const uint8_t* packet) {
             chunkResponseReady = true;
     } else if (packet[0] == kPacketPlayerLeft && id > 0 && id <= MULTIPLAYER_MAX_PLAYERS) {
         remotePlayers[id].active = false;
+        playerModelSetSkin(id, nullptr);     // o número pode ir para outra pessoa
     }
 }
 
@@ -340,14 +358,31 @@ void multiplayerWorldReady() {
     if (!sendPacket(&packet, 1)) disconnectSocket();
 }
 
-void multiplayerUpdate(float x, float y, float z) {
+void multiplayerSendSkin(const uint8_t* skin) {
+    if (!multiplayerConnected()) return;
+    for (int i = 0; i < kSkinBytes / kSkinSegmentBytes; i++) {
+        uint8_t packet[2 + kSkinSegmentBytes] = {kPacketSkin, static_cast<uint8_t>(i)};
+        memcpy(packet + 2, skin + i * kSkinSegmentBytes, kSkinSegmentBytes);
+        if (!sendPacket(packet, sizeof(packet))) {
+            disconnectSocket();
+            return;
+        }
+    }
+}
+
+void multiplayerUpdate(float x, float y, float z, float camRotX, float camRotY, bool sneaking) {
     if (socketHandle < 0) return;
     if (++frameCounter % 3 == 0) {
-        uint8_t packet[7];
+        uint8_t packet[9];
         packet[0] = kPacketPlayer;
         writeInt16(packet + 1, clampToInt16(x * 100.0f));
         writeInt16(packet + 3, clampToInt16(y * 100.0f));
         writeInt16(packet + 5, clampToInt16(z * 100.0f));
+        // A câmera olha para -z quando camRotY = 0; o modelo com yaw 0 olha para +z.
+        packet[7] = (uint8_t)(((int)((180.0f - camRotY) * (256.0f / 360.0f))) & 255);
+        const int pitch = (int)camRotX;
+        packet[8] = (uint8_t)(int8_t)((pitch > 90 ? 90 : pitch < -90 ? -90 : pitch) / 3 +
+                                      (sneaking ? 64 : 0));
         if (!sendPacket(packet, sizeof(packet))) {
             disconnectSocket();
             return;
@@ -370,36 +405,12 @@ const MultiplayerPlayer* multiplayerPlayers() {
 }
 
 void multiplayerRenderPlayers() {
-    glDisable(GL_TEXTURE_2D);
-    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);
+    bool any = false;
     for (int id = 1; id <= MULTIPLAYER_MAX_PLAYERS; ++id) {
-        if (!remotePlayers[id].active) continue;
-
-        glPushMatrix();
-        glTranslatef32(floattof32(remotePlayers[id].x),
-                       floattof32(remotePlayers[id].y),
-                       floattof32(remotePlayers[id].z));
-        glColor(RGB15((id * 9) % 31, 24, 8));
-        glBegin(GL_QUAD);
-        const float vertices[8][3] = {
-            {-0.3f, 0.0f, -0.3f}, {0.3f, 0.0f, -0.3f},
-            {0.3f, 0.0f, 0.3f}, {-0.3f, 0.0f, 0.3f},
-            {-0.3f, 1.8f, -0.3f}, {0.3f, 1.8f, -0.3f},
-            {0.3f, 1.8f, 0.3f}, {-0.3f, 1.8f, 0.3f}
-        };
-        const uint8_t faces[6][4] = {
-            {0, 1, 2, 3}, {4, 7, 6, 5}, {0, 4, 5, 1},
-            {1, 5, 6, 2}, {2, 6, 7, 3}, {3, 7, 4, 0}
-        };
-        for (int face = 0; face < 6; ++face) {
-            for (int corner = 0; corner < 4; ++corner) {
-                const float* vertex = vertices[faces[face][corner]];
-                glVertex3v16(floattov16(vertex[0]), floattov16(vertex[1]), floattov16(vertex[2]));
-            }
-        }
-        glEnd();
-        glPopMatrix(1);
+        if (!remotePlayers[id].active) { playerModelReset(id); continue; }
+        const MultiplayerPlayer& p = remotePlayers[id];
+        playerModelDraw(id, p.x, p.y, p.z, p.yaw, p.pitch, false, p.sneaking);
+        any = true;
     }
-    glColor(RGB15(31, 31, 31));
-    glEnable(GL_TEXTURE_2D);
+    if (any) playerModelFinish();
 }

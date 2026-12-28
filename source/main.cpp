@@ -1,12 +1,19 @@
 #include <nds.h>
+#include <string.h>
 #include <time.h>
 #include "menu.h"
+#include "movement.h"
+#include "player_model.h"
+#include "hud.h"
 #include <malloc.h>
 #include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
 
 #include "texture_lz_bin.h"
+#include "hud_bin.h"
+#include "skins_bin.h"
+#include "pack.h"
 #include "render.h"
 #include "world.h"
 #include "biome.h"
@@ -18,8 +25,6 @@
 #include "outline.h"
 
 #define EYE_HEIGHT 1.62f
-#define GRAVITY   0.020f
-#define JUMP_FORCE 0.22f
 #define MAX_STEPS  6
 
 ///////
@@ -27,13 +32,10 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-float moveSpeed = 0.072f;
 
 PrintConsole bottomScreen;
 
 // Fatores de movimento dentro da teia (os mesmos do Minecraft Java).
-#define COBWEB_HORIZONTAL_FACTOR 0.25f
-#define COBWEB_VERTICAL_FACTOR   0.05f
 ///////
 
 // 0 = seed nova a cada partida offline; outro valor fixa o mundo (bom para testes).
@@ -48,6 +50,59 @@ static uint32_t clockSeed() {
     v = (v ^ (v >> 16)) * 0x7feb352dU;
     v = (v ^ (v >> 15)) * 0x846ca68bU;
     return v ^ (v >> 16);
+}
+
+// Cada toque em um item passa para o próximo da lista.
+static void chooseLook() {
+    int cursor = 0;
+    while (true) {
+        char pack[32], skin[32];
+        snprintf(pack, sizeof(pack), "Pack: %s", packName());
+        snprintf(skin, sizeof(skin), "Skin: %s", skinName());
+        cursor = menuChoose("Textures & Skin", pack, skin, "Done", cursor);
+        if (cursor == 0) packNext();
+        else if (cursor == 1) skinNext();
+        else break;
+    }
+    packSave();
+}
+
+// ---- câmera (como o F5) -------------------------------------------------------
+
+#define CAMERA_DISTANCE 4.0f
+
+// Ponto livre para a câmera: nada sólido a menos de 0,2 bloco dele.
+static bool cameraFits(float x, float y, float z) {
+    for (int i = 0; i < 8; i++) {
+        const float px = x + ((i & 1) ? 0.2f : -0.2f);
+        const float py = y + ((i & 2) ? 0.2f : -0.2f);
+        const float pz = z + ((i & 4) ? 0.2f : -0.2f);
+        const int bx = (int)floorf(px), by = (int)floorf(py), bz = (int)floorf(pz);
+        Aabb b;
+        if (blockCollisionBox(worldGetBlock(bx, by, bz), bx, by, bz, &b) && px > b.x0 && px < b.x1 &&
+            py > b.y0 && py < b.y1 && pz > b.z0 && pz < b.z1) return false;
+    }
+    return true;
+}
+
+// mode 0 = primeira pessoa, 1 = atrás, 2 = de frente. Devolve os "pés" e ângulos
+// com que desenhar a cena (a projeção já deixa a câmera 1 bloco atrás dos olhos).
+static void cameraView(int mode, float* x, float* y, float* z, float* rotX, float* rotY) {
+    if (mode == 0) return;
+    if (mode == 2) { *rotX = -*rotX; *rotY += 180.0f; }
+    const float rx = *rotX * (M_PI / 180.0f), ry = *rotY * (M_PI / 180.0f);
+    const float fx = sinf(ry) * cosf(rx), fy = -sinf(rx), fz = -cosf(ry) * cosf(rx);
+    const float eyeY = *y + EYE_HEIGHT;
+
+    float distance = 0.0f;               // recua até a parede ou até o máximo
+    while (distance < CAMERA_DISTANCE) {
+        const float next = distance + 0.25f;
+        if (!cameraFits(*x - fx * next, eyeY - fy * next, *z - fz * next)) break;
+        distance = next;
+    }
+    *x += fx * (1.0f - distance);
+    *y += fy * (1.0f - distance);
+    *z += fz * (1.0f - distance);
 }
 
 static void showLoading(int done, int total) {
@@ -95,56 +150,6 @@ uint8_t changedBlockType = 0;
 
 // true se alguma parte do corpo do jogador está dentro de uma teia.
 // A margem evita contar um bloco em que o jogador apenas encosta.
-bool touchingCobweb(float x, float y, float z) {
-    const float margin = 0.001f;
-    const int minX = (int)floor(x - 0.3f + margin);
-    const int maxX = (int)floor(x + 0.3f - margin);
-    const int minY = (int)floor(y + margin);
-    const int maxY = (int)floor(y + 1.8f - margin);
-    const int minZ = (int)floor(z - 0.3f + margin);
-    const int maxZ = (int)floor(z + 0.3f - margin);
-
-    for (int xi = minX; xi <= maxX; xi++)
-        for (int yi = minY; yi <= maxY; yi++)
-            for (int zi = minZ; zi <= maxZ; zi++)
-                if (worldGetBlock(xi, yi, zi) == BLOCK_COBWEB) return true;
-    return false;
-}
-
-bool touchingLiquid(float x, float y, float z, bool lava) {
-    for (int xi = (int)floor(x - 0.3f); xi <= (int)floor(x + 0.3f); xi++)
-        for (int yi = (int)floor(y + 0.4f); yi <= (int)floor(y + 1.4f); yi++)
-            for (int zi = (int)floor(z - 0.3f); zi <= (int)floor(z + 0.3f); zi++) {
-                const uint8_t b = worldGetBlock(xi, yi, zi);
-                if (lava ? blockIsLava(b) : blockIsWater(b)) return true;
-            }
-    return false;
-}
-
-// Há uma borda na frente que dá para subir com um pulo?
-bool canClimbOut(float x, float y, float z, float dx, float dz) {
-    return collides(x + dx, y, z + dz) && !collides(x + dx, y + 1.05f, z + dz);
-}
-
-// Direção da correnteza no bloco (do nível mais alto de água para o mais baixo).
-void waterFlow(int x, int y, int z, float* fx, float* fz) {
-    *fx = *fz = 0;
-    const uint8_t here = worldGetBlock(x, y, z);
-    if (!blockIsWater(here)) return;
-    const int level = waterLevel(here) & 7;
-
-    static const int dirs[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
-    for (int d = 0; d < 4; d++) {
-        const uint8_t b = worldGetBlock(x + dirs[d][0], y, z + dirs[d][1]);
-        if (!blockIsWater(b)) continue;
-        const int diff = (waterLevel(b) & 7) - level;
-        *fx += dirs[d][0] * diff;
-        *fz += dirs[d][1] * diff;
-    }
-    const float len = sqrtf(*fx * *fx + *fz * *fz);
-    if (len > 0) { *fx /= len; *fz /= len; }
-}
-
 // Calcula o vetor unitário para onde o jogador está olhando
 void getLookDirection(float camRotX, float camRotY, float* dirX, float* dirY, float* dirZ) {
     float radX = camRotX * (M_PI / 180.0f);
@@ -178,9 +183,10 @@ bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
 const uint8_t buildableBlocks[] = {1, 2, 3, 4, 5, 6, 7, 8, WATER, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, SANDSTONE, LAVA, COAL_ORE, IRON_ORE, GOLD_ORE, DIAMOND_ORE, REDSTONE_ORE, LAPIS_ORE, BIRCH_LOG, BIRCH_LEAVES, SPRUCE_LOG, SPRUCE_LEAVES, TALL_GRASS, DEAD_BUSH, DANDELION, ROSE, BROWN_MUSHROOM, RED_MUSHROOM, SUGAR_CANE, PUMPKIN, SNOW_LAYER, FERN, BRICKS, MOSSY_COBBLE, BOOKSHELF, CRAFTING_TABLE, FURNACE, FURNACE_LIT, DISPENSER, CHEST, NOTE_BLOCK, JUKEBOX, SPAWNER, NETHERRACK, SOUL_SAND, GLOWSTONE, JACK_O_LANTERN, LAPIS_BLOCK, DOUBLE_SLAB, PISTON, STICKY_PISTON, STONE_SLAB, FARMLAND, CAKE, BED, TORCH, REDSTONE_TORCH, LEVER, LADDER, WOOD_DOOR, IRON_DOOR, TRAPDOOR, RAIL, POWERED_RAIL, DETECTOR_RAIL, REPEATER, REDSTONE_WIRE, OAK_SAPLING, SPRUCE_SAPLING, BIRCH_SAPLING, WHEAT};
 const char* blockNames[] = {"Stone", "Grass", "Dirt", "Bedrock", "Gravel", "Clay", "TNT", "Snow", "Water", "Obsidian", "Block of Diamond", "Sand", "Cobblestone", "Cobweb", "Ice", "Glass", "Log", "Leaves", "Sponge", "Oak Planks", "Cactus", "Block of Iron", "Block of Gold", "White Wool", "Black Wool", "Gray Wool", "Red Wool", "Pink Wool", "Green Wool", "Lime Wool", "Brown Wool", "Yellow Wool", "Blue Wool", "Light Blue Wool", "Purple Wool", "Magenta Wool", "Cyan Wool", "Orange Wool", "Light Gray Wool", "Sandstone", "Lava", "Coal Ore", "Iron Ore", "Gold Ore", "Diamond Ore", "Redstone Ore", "Lapis Ore", "Birch Log", "Birch Leaves", "Spruce Log", "Spruce Leaves", "Tall Grass", "Dead Bush", "Dandelion", "Rose", "Brown Mushroom", "Red Mushroom", "Sugar Cane", "Pumpkin", "Snow Layer", "Fern", "Bricks", "Mossy Cobble", "Bookshelf", "Crafting Table", "Furnace", "Furnace Lit", "Dispenser", "Chest", "Note Block", "Jukebox", "Spawner", "Netherrack", "Soul Sand", "Glowstone", "Jack O Lantern", "Lapis Block", "Double Slab", "Piston", "Sticky Piston", "Stone Slab", "Farmland", "Cake", "Bed", "Torch", "Redstone Torch", "Lever", "Ladder", "Wood Door", "Iron Door", "Trapdoor", "Rail", "Powered Rail", "Detector Rail", "Repeater", "Redstone Wire", "Oak Sapling", "Spruce Sapling", "Birch Sapling", "Wheat"};
 static_assert(sizeof(buildableBlocks) / sizeof(buildableBlocks[0]) == sizeof(blockNames) / sizeof(blockNames[0]), "nomes e blocos");
-int currentBlockIndex = 0;
 
-bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY, uint8_t blockType) {
+// feetY = altura real dos pés (a dos olhos abaixa ao agachar).
+bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY, uint8_t blockType,
+                        float feetY) {
     BlockHit hit;
     if (!lookedAtBlock(playerX, playerY, playerZ, camRotX, camRotY, &hit)) return false;
 
@@ -197,7 +203,7 @@ bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
     const bool intersects =
         blockCollisionBox(blockType, px, py, pz, &box) &&
         playerX - PLAYER_HALF_WIDTH < box.x1 && playerX + PLAYER_HALF_WIDTH > box.x0 &&
-        playerY < box.y1 && playerY + PLAYER_HEIGHT > box.y0 &&
+        feetY < box.y1 && feetY + PLAYER_HEIGHT > box.y0 &&
         playerZ - PLAYER_HALF_WIDTH < box.z1 && playerZ + PLAYER_HALF_WIDTH > box.z0;
 
     // Blocos sem colisão podem ser colocados onde o jogador está.
@@ -244,17 +250,27 @@ static void lzDecompress(const u8* in, u8* out) {
     }
 }
 
+// Conteúdo da hotbar/fonte e das skins: o embutido ou o do cartão SD.
+static u8 s_hudData[PACK_HUD_BYTES] __attribute__((aligned(4)));
+static u8 s_skin[PACK_SKIN_BYTES] __attribute__((aligned(4)));          // a própria
+
 // Abre o atlas num buffer temporário, envia para a VRAM e libera a RAM.
-static bool loadTexture() {
+static bool loadTexture(int atlasTexture) {
     u16* atlas = (u16*)malloc(256 * 256 * sizeof(u16));
     if (!atlas) return false;
     lzDecompress((const u8*)texture_lz_bin, (u8*)atlas);
+    memcpy(s_hudData, hud_bin, hud_bin_size < sizeof(s_hudData) ? hud_bin_size : sizeof(s_hudData));
+    memcpy(s_skin, skins_bin, PACK_SKIN_BYTES);
+    packLoad(atlas, s_hudData, s_skin);
+    hudSetImages(s_hudData);
     for (int row = 0; row < 16; row++)
         for (int col = 0; col < 16; col++) {
             s_waterTile[row * 16 + col] = atlas[(13 * 16 + row) * 256 + 15 * 16 + col];
             s_lavaTile[row * 16 + col] = atlas[(14 * 16 + row) * 256 + 13 * 16 + col];
         }
     glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_256, TEXTURE_SIZE_256, 0, TEXGEN_TEXCOORD, (u8*)atlas);
+    renderInitTileTextures(atlas, atlasTexture);
+    hudLoadIcons(atlas, buildableBlocks, blockNames, sizeof(buildableBlocks) / sizeof(buildableBlocks[0]));
     free(atlas);
     return true;
 }
@@ -314,8 +330,6 @@ int main()
     float y = 66.0f, z = 5.5f, x = 4.5f;
     float sensitivity = 3.0f;
     float camRotX = 0, camRotY = 0;
-    float velocityY = 0.0f;
-    bool isGrounded = false;   
 
     int textureID;
 
@@ -344,7 +358,7 @@ int main()
     glGenTextures(1, &textureID);
     glBindTexture(0, textureID);
 
-    loadTexture();
+    packScan();
 
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -360,8 +374,12 @@ int main()
     uint32_t seed = 0;
     bool server = false;
     while (true) {
-        const int mode = menuChoose("MINESCAE", "Singleplayer", "Multiplayer");
+        const int mode = menuChoose("MINESCAE", "Singleplayer", "Multiplayer", "Textures & Skin");
         if (mode < 0) return 0;
+        if (mode == 2) {
+            chooseLook();
+            continue;
+        }
         if (mode == 0) {
             seed = FIXED_SEED ? FIXED_SEED : clockSeed();
             break;
@@ -375,6 +393,14 @@ int main()
         }
         if (connected) { seed = SERVER_SEED; server = true; break; }
     }
+
+    // Só agora, com o pacote escolhido.
+    consoleClear();
+    iprintf("Loading textures...\n");
+    loadTexture(textureID);
+    // Os outros usam a skin embutida até a deles chegar do servidor.
+    playerModelInit(textureID, (const uint8_t*)skins_bin);
+    if (server) multiplayerSendSkin(s_skin);
 
     if (!loadWorld(seed, server, &x, &y, &z)) {
         iprintf("\nConnection lost.\nPress <START> to exit.\n");
@@ -394,6 +420,17 @@ int main()
     irqEnable(IRQ_VBLANK);
     uint32_t lastVBlank = s_vblanks;
     int frames = 0;
+    bool debugScreen = false;
+    int viewMode = 0;
+    bool sneaking = false;
+    float feetY = y;
+    hudSetSneaking(false);
+    playerModelSetSkin(0, s_skin);
+    Mover mover = {x, y, z, 0, 0, 0, 0, false};
+    Mover previous = mover;
+    int tickPhase = 0;
+    bool jumpPressed = false;
+    hudShow();
     uint32_t lastStep = s_vblanks;
 
     while (pmMainLoop())
@@ -414,6 +451,8 @@ int main()
         if (steps < 1) steps = 1;
         if (steps > MAX_STEPS) steps = MAX_STEPS;
 
+        if (keysD & KEY_START) jumpPressed = true;     // não perde um toque curto entre ticks
+
         for (int step = 0; step < steps; step++) {
             // Rotação da Câmera
             if (keys & KEY_Y) camRotY -= sensitivity;
@@ -421,87 +460,29 @@ int main()
             if (keys & KEY_X && camRotX >= -90) camRotX -= sensitivity;
             if (keys & KEY_B && camRotX <= 90)  camRotX += sensitivity;
 
-            float radY = camRotY * (M_PI / 180.0f);
-            float forwardX = sinf(radY);
-            float forwardZ = -cosf(radY);
-            float rightX = cosf(radY);
-            float rightZ = sinf(radY);
-
-            // ==========================================
-            // 2. FÍSICA E COLISÃO VERTICAL (EIXO Y)
-            // ==========================================
-            const bool inWater = touchingLiquid(x, y, z, false);
-            const bool inLava = touchingLiquid(x, y, z, true);
-            const bool inLiquid = inWater || inLava;
-            static bool climbing = false;          // saindo do líquido por uma borda
-            if (velocityY <= 0) climbing = false;
-            if (inLiquid && !climbing) {
-                // Na água ou lava: afunda devagar; segurando START, nada para cima.
-                const float target = (keys & KEY_START) ? 0.033f : -0.033f;
-                velocityY += (target - velocityY) * 0.07f;
-                isGrounded = false;
-            } else {
-                // Aplica Gravidade
-                velocityY -= GRAVITY;
-                velocityY *= 0.98f; // Resistência do ar
-
-                // Pulo (só funciona se estiver no chão)
-                if ((keys & KEY_START) && isGrounded) {
-                    velocityY = JUMP_FORCE;
-                    isGrounded = false;
-                }
-            }
-
-            const bool inWeb = touchingCobweb(x, y, z);
-            if (inWeb) velocityY *= COBWEB_VERTICAL_FACTOR;
-
-            // ==========================================
-            // 3. MOVIMENTAÇÃO LATERAL (EIXOS X / Z)
-            // ==========================================
-            float moveX = 0.0f;
-            float moveZ = 0.0f;
-
-            if (keys & KEY_UP) {    moveX += forwardX; moveZ += forwardZ; }
-            if (keys & KEY_DOWN) {  moveX -= forwardX; moveZ -= forwardZ; }
-            if (keys & KEY_LEFT) {  moveX -= rightX;   moveZ -= rightZ;   }
-            if (keys & KEY_RIGHT) { moveX += rightX;   moveZ += rightZ;   }
-
-            // Soma o movimento do jogador e a correnteza, e resolve tudo de uma vez.
-            float deltaX = 0.0f, deltaZ = 0.0f;
-            if (moveX != 0.0f || moveZ != 0.0f) {
-                const float speed = inWeb ? moveSpeed * COBWEB_HORIZONTAL_FACTOR :
-                                    inLava ? moveSpeed * 0.3f :
-                                    inWater ? moveSpeed * 0.45f : moveSpeed;
-                deltaX = moveX * speed;
-                deltaZ = moveZ * speed;
-            }
-            if (inWater) {                       // correnteza
-                float flowX, flowZ;
-                waterFlow((int)floorf(x), (int)floorf(y + 0.4f), (int)floorf(z), &flowX, &flowZ);
-                deltaX += flowX * 0.023f;
-                deltaZ += flowZ * 0.023f;
-            }
-
-            bool hitY = false;
-            isGrounded = movePlayer(&x, &y, &z, deltaX, velocityY, deltaZ, isGrounded, &hitY);
-            if (hitY) velocityY = 0;             // bateu no chão ou no teto
-            // A teia não deixa acumular velocidade de queda nem de pulo.
-            if (inWeb) velocityY = 0;
-
-            if (moveX != 0.0f || moveZ != 0.0f) {
-                // Nadando contra uma borda com START: pulo para sair do líquido.
-                if (inLiquid && (keys & KEY_START) &&
-                    (canClimbOut(x, y, z, moveX * 0.1f, 0) || canClimbOut(x, y, z, 0, moveZ * 0.1f))) {
-                    velocityY = 0.235f;          // sobe cerca de 1,1 bloco com a gravidade normal
-                    climbing = true;
-                }
+            // Movimento a 20 ticks por segundo (um a cada 3 passos de 1/60 s).
+            if (++tickPhase >= 3) {
+                tickPhase = 0;
+                previous = mover;
+                movementTick(mover,
+                             ((keys & KEY_UP) ? 1 : 0) - ((keys & KEY_DOWN) ? 1 : 0),
+                             ((keys & KEY_RIGHT) ? 1 : 0) - ((keys & KEY_LEFT) ? 1 : 0),
+                             (keys & KEY_START) || jumpPressed, camRotY * (M_PI / 180.0f), sneaking);
+                jumpPressed = false;
             }
         }
+        // A tela anda mais rápido que os ticks: mostra um ponto entre o anterior e o atual.
+        const float blend = tickPhase / 3.0f;
+        x = previous.x + (mover.x - previous.x) * blend;
+        z = previous.z + (mover.z - previous.z) * blend;
+        feetY = previous.y + (mover.y - previous.y) * blend;
+        y = feetY -
+            (previous.stepOffset + (mover.stepOffset - previous.stepOffset) * blend);
 
         if ((keysD & KEY_R) && breakBlockLookedAt(x, y, z, camRotX, camRotY)) {
             multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
         }
-        if ((keysD & KEY_L) && placeBlockLookedAt(x, y, z, camRotX, camRotY, buildableBlocks[currentBlockIndex])) {
+        if ((keysD & KEY_L) && placeBlockLookedAt(x, y, z, camRotX, camRotY, hudBlock(), feetY)) {
             multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
             if ((changedBlockType == WOOD_DOOR || changedBlockType == IRON_DOOR) &&
                 changedBlockY + 1 < CHUNK_HEIGHT) {
@@ -509,14 +490,41 @@ int main()
                                      changedBlockType + 1);
             }
         }
-        // SELECT troca de bloco; segurando, avança sozinho.
-        static int selectFrames = 0;
-        selectFrames = (keys & KEY_SELECT) ? selectFrames + steps : 0;
-        if ((keysD & KEY_SELECT) || (selectFrames > 30 && selectFrames / 6 != (selectFrames - steps) / 6))
-            currentBlockIndex = (currentBlockIndex + 1) % (sizeof(buildableBlocks) / sizeof(buildableBlocks[0]));
+        // SELECT liga e desliga o agachar (o botão da tela faz o mesmo).
+        if (keysD & KEY_SELECT) {
+            sneaking = !sneaking;
+            hudSetSneaking(sneaking);
+            //if (!debugScreen) hudShow();
+        }
+
+        // Tela de baixo: caneta na hotbar/inventário; no debug, um toque volta.
+        if (keysD & KEY_TOUCH) {
+            if (debugScreen) {
+                debugScreen = false;
+                hudShow();
+            } else {
+                touchPosition touch;
+                touchRead(&touch);
+                const HudAction action = hudTouch(touch.px, touch.py);
+                if (action == HUD_VIEW) {
+                    viewMode = (viewMode + 1) % 3;
+                    playerModelReset(0);
+                }
+                if (action == HUD_SNEAK) {
+                    sneaking = !sneaking;
+                    hudSetSneaking(sneaking);
+                    hudShow();
+                }
+                if (action == HUD_DEBUG) {
+                    debugScreen = true;
+                    initBottomScreen();          // volta ao console (o bitmap usou a VRAM dele)
+                    profResetPeaks();
+                }
+            }
+        }
 
         const uint32_t netStart = profNow();
-        multiplayerUpdate(x, y, z);
+        multiplayerUpdate(x, feetY, z, camRotX, camRotY, sneaking);
         profAdd(PROF_NET, netStart);
 
         // Streaming de chunks: gera/remonta um pouco por frame conforme o jogador anda
@@ -548,9 +556,11 @@ int main()
         glLoadIdentity(); 
 
         // Aplica transformações da câmera
-        glRotatef32i(degreesToAngle(camRotX), inttof32(1), 0, 0);
-        glRotatef32i(degreesToAngle(camRotY), 0, inttof32(1), 0);
-        glTranslatef32(floattof32(-x), floattof32(-(y + EYE_HEIGHT)), floattof32(-z));
+        float viewX = x, viewY = y, viewZ = z, viewRotX = camRotX, viewRotY = camRotY;
+        cameraView(viewMode, &viewX, &viewY, &viewZ, &viewRotX, &viewRotY);
+        glRotatef32i(degreesToAngle(viewRotX), inttof32(1), 0, 0);
+        glRotatef32i(degreesToAngle(viewRotY), 0, inttof32(1), 0);
+        glTranslatef32(floattof32(-viewX), floattof32(-(viewY + EYE_HEIGHT)), floattof32(-viewZ));
 
         glMatrixMode(GL_TEXTURE);
         glLoadIdentity();
@@ -571,19 +581,27 @@ int main()
         const uint32_t drawStart = profNow();
         BlockHit looked;                 // antes do mundo: não some se faltar polígono
         if (lookedAtBlock(x, y, z, camRotX, camRotY, &looked)) drawBlockOutline(looked);
-        worldRender(x, y, z, camRotX, camRotY);
-        profAdd(PROF_DRAW, drawStart);
+        if (viewMode) {                  // o próprio boneco
+            playerModelDraw(0, x, feetY, z, (180.0f - camRotY) * (M_PI / 180.0f), camRotX, true, sneaking);
+            playerModelFinish();
+        }
         multiplayerRenderPlayers();
+        glPolyFmt(POLY_ALPHA(31) | POLY_CULL_BACK | POLY_FOG);
+        worldRender(viewX, viewY, viewZ, viewRotX, viewRotY);
+        profAdd(PROF_DRAW, drawStart);
 
-        drawCrosshair();
+        if (!viewMode) drawCrosshair();
         //drawGUI();
 
         profFrame();
-        if (keysD & KEY_TOUCH) profResetPeaks();     // tocar a tela zera os picos
 
+        // Os contadores só valem depois que o motor de geometria termina a fila.
+        while (GFX_STATUS & BIT(27)) {}
+        const int polygons = GFX_POLYGON_RAM_USAGE, vertices = GFX_VERTEX_RAM_USAGE;
         glFlush(0);
         swiWaitForVBlank();
         animateLiquids(textureID, s_vblanks);      // logo no início do VBlank
+        playerModelUpload();
 
         // Debug: escrever no console custa tempo, então só 4 vezes por segundo ou menos.
         if (++frames < 15) continue;
@@ -591,21 +609,26 @@ int main()
         const int fps = elapsed ? (int)(60 * frames / elapsed) : 60;
         lastVBlank = s_vblanks;
         frames = 0;
+        if (!debugScreen) continue;
 
         consoleClear();
-        iprintf("FPS: %d  Polys: %d\n", fps, (int)GFX_POLYGON_RAM_USAGE);
+        iprintf("FPS: %d\n", fps);
         iprintf("X: %d\nY: %d\nZ: %d\n", (int)floorf(x), (int)y, (int)floorf(z));
         iprintf("Chunk: %d,%d\nPending: %d%s\n", (int)floorf(x) >> 4, (int)floorf(z) >> 4,
                 worldPendingChunkCount(x, z), worldGenerating() ? " (gen)" : "");
-        iprintf("Ground: %s\n", isGrounded ? "Yes" : "No");
+        iprintf("Ground: %s\n", mover.onGround ? "Yes" : "No");
         iprintf("Biome: %s\n", biomeName((int)floorf(x), (int)floorf(z)));
-        iprintf("Block: %s\n", blockNames[currentBlockIndex]);
         iprintf("Network: %s (ID %u)\n", multiplayerTransportOpen() ?
             (multiplayerConnected() ? "online" : "connecting") :
             (worldConnectionLost() ? "LOST" : "offline"),
             multiplayerPlayerId());
         iprintf("Mode: %s  Seed: %lu\n", isDSiMode() ? "DSi" : "DS", (unsigned long)seed);
         printRam();
+        iprintf("%s\n", packStatus());
+        int others = 0;                     // jogadores que o servidor diz estarem aqui
+        for (int id = 1; id <= MULTIPLAYER_MAX_PLAYERS; id++) others += multiplayerPlayers()[id].active;
+        iprintf("Players: %d\n", others);
+        iprintf("Poly %d/2048 Vert %d/6144\n", polygons, vertices);
         profPrint();
     }
 

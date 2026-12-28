@@ -12,10 +12,17 @@
 #define MESH_QUADRANTS 4
 
 // Ocultar cavernas: 1 = ligado (menos polígonos), 0 = desligado (desenha todas).
-#define CAVE_CULLING 1
+#define CAVE_CULLING 0
 // Com o ocultamento ligado: quantos blocos caverna adentro, a partir de uma
 // abertura para o céu, ainda são desenhados. Maior = menos agressivo.
 #define CAVE_VISIBLE_DEPTH 8
+
+// Greedy meshing: 1 = une faces iguais vizinhas em um quad só (menos polígonos).
+#define GREEDY_MESHING 1
+
+// Cria as texturas 16x16 repetíveis usadas pelos quads unidos. atlas = 256x256 na RAM;
+// o atlas tem que ser a textura ativa na chamada (e é deixado ativo no fim).
+void renderInitTileTextures(const uint16_t* atlas, int atlasTexture);
 
 typedef uint8_t (*BlockData)[CHUNK_HEIGHT][CHUNK_SIZE];
 typedef const uint8_t (*ConstBlockData)[CHUNK_HEIGHT][CHUNK_SIZE];
@@ -65,6 +72,9 @@ struct ChunkMesh {
     uint32_t* lists[MESH_BAND_COUNT][MESH_QUADRANTS];    // Solid Mesh (POLY_CULL_BACK)
     uint32_t* crossed[MESH_BAND_COUNT][MESH_QUADRANTS];  // Crossed Mesh (POLY_CULL_NONE)
 };
+
+// Tile do atlas usado como ícone do bloco (face lateral).
+void blockIconTile(uint8_t block, int* tileX, int* tileY);
 
 void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]);
 

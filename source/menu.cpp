@@ -7,7 +7,10 @@
 #define BUTTON_X 32
 #define BUTTON_W 192
 #define BUTTON_H 40
-static const int BUTTON_Y[2] = {56, 112};
+static const int BUTTON_Y2[2] = {56, 112};
+static const int BUTTON_Y3[3] = {40, 88, 136};
+static const int* BUTTON_Y = BUTTON_Y2;
+static int s_buttons = 2;
 
 // Retângulo no fundo bitmap de 8 bits (a VRAM só aceita escrita de 2 pixels).
 static void fill(u16* gfx, int x, int y, int w, int h, int color) {
@@ -17,7 +20,7 @@ static void fill(u16* gfx, int x, int y, int w, int h, int color) {
 }
 
 static void drawButtons(u16* gfx, int selected) {
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < s_buttons; i++) {
         fill(gfx, BUTTON_X, BUTTON_Y[i], BUTTON_W, BUTTON_H, i == selected ? 1 : 2);   // borda
         fill(gfx, BUTTON_X + 4, BUTTON_Y[i] + 4, BUTTON_W - 8, BUTTON_H - 8, i == selected ? 3 : 2);
     }
@@ -28,13 +31,16 @@ static void printCentered(int row, const char* text) {
 }
 
 static int buttonAt(const touchPosition& t) {
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < s_buttons; i++)
         if (t.px >= BUTTON_X && t.px < BUTTON_X + BUTTON_W &&
             t.py >= BUTTON_Y[i] && t.py < BUTTON_Y[i] + BUTTON_H) return i;
     return -1;
 }
 
-int menuChoose(const char* title, const char* first, const char* second) {
+int menuChoose(const char* title, const char* first, const char* second,
+               const char* third, int selected) {
+    s_buttons = third ? 3 : 2;
+    BUTTON_Y = third ? BUTTON_Y3 : BUTTON_Y2;
     // O modo 5 deixa o BG3 ser um bitmap atrás do texto do console.
     videoSetModeSub(MODE_5_2D);
     videoBgEnableSub(0);   // trocar o modo desliga os fundos, inclusive o do texto
@@ -49,19 +55,19 @@ int menuChoose(const char* title, const char* first, const char* second) {
 
     consoleClear();
     printCentered(3, title);
-    printCentered(9, first);
-    printCentered(16, second);
-    printCentered(22, "Touch, or UP/DOWN and A");
+    const char* labels[3] = {first, second, third};
+    for (int i = 0; i < s_buttons; i++) printCentered((BUTTON_Y[i] + BUTTON_H / 2) / 8, labels[i]);
+    printCentered(23, "Touch, or UP/DOWN and A");
 
-    int selected = 0, touched = -1, result = -1;
+    int touched = -1, result = -1;
     drawButtons(gfx, selected);
     while (pmMainLoop()) {
         swiWaitForVBlank();
         scanKeys();
         const u16 down = keysDown();
         const int before = selected;
-        if (down & KEY_UP) selected = 0;
-        if (down & KEY_DOWN) selected = 1;
+        if ((down & KEY_UP) && selected > 0) selected--;
+        if ((down & KEY_DOWN) && selected < s_buttons - 1) selected++;
         if (down & KEY_A) { result = selected; break; }
 
         // Toque: destaca enquanto segura e só escolhe ao soltar em cima do botão.

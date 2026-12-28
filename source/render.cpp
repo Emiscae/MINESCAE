@@ -426,6 +426,81 @@ u16 shade(u16 color, int level, int face) {
     return RGB15(cr, cg, cb);
 }
 
+#if GREEDY_MESHING
+u32 s_tileFormat[256], s_atlasFormat;
+// Faces à espera de união, [face][x][y][z] no pedaço 8x8x8: 0 = nada,
+// senão bit 31 | tile << 16 | cor já iluminada.
+u32 s_faceKey[6][8][8][8];
+
+// Une faces com a mesma chave em retângulos e envia um quad por retângulo,
+// agrupando por textura.
+void emitMergedFaces(DisplayListBuilder& b) {
+    static const uint8_t normalAxis[6] = {1, 2, 0, 2, 0, 1};
+    u32 bound = s_atlasFormat;
+
+    for (int face = 0; face < 6; face++) {
+        const int n = normalAxis[face], a = (n + 1) % 3, c = (n + 2) % 3;
+        const int stride[3] = {64, 8, 1};
+        u32* keys = &s_faceKey[face][0][0][0];
+
+        // De que eixo do mundo vêm o u e o v da textura nesta face.
+        static const uint8_t cornerU[2][4] = {{1, 1, 0, 0}, {0, 1, 1, 0}};
+        static const uint8_t cornerV[2][4] = {{0, 1, 1, 0}, {1, 1, 0, 0}};
+        const int layout = (face == 0 || face == 5) ? 0 : 1;
+        int axisU = 0, axisV = 0;
+        for (int axis = 0; axis < 3; axis++) {
+            if (axis == n) continue;
+            bool isU = true;
+            for (int k = 0; k < 4 && isU; k++) {
+                const bool high = CubeVectors[CubeFaces[face * 4 + k] * 3 + axis] != 0;
+                const bool first = CubeVectors[CubeFaces[face * 4] * 3 + axis] != 0;
+                isU = (high == first) == (cornerU[layout][k] == cornerU[layout][0]);
+            }
+            if (isU) axisU = axis; else axisV = axis;
+        }
+
+        for (int layer = 0; layer < 8; layer++)
+            for (int i = 0; i < 8; i++)
+                for (int j = 0; j < 8; j++) {
+                    const int base = layer * stride[n] + i * stride[a] + j * stride[c];
+                    const u32 key = keys[base];
+                    if (!key) continue;
+
+                    int width = 1, height = 1;
+                    while (j + width < 8 && keys[base + width * stride[c]] == key) width++;
+                    for (; i + height < 8; height++) {
+                        int k = 0;
+                        while (k < width && keys[base + height * stride[a] + k * stride[c]] == key) k++;
+                        if (k < width) break;
+                    }
+                    for (int h = 0; h < height; h++)
+                        for (int w = 0; w < width; w++) keys[base + h * stride[a] + w * stride[c]] = 0;
+
+                    int cell[3], size[3];
+                    cell[n] = layer; cell[a] = i;      cell[c] = j;
+                    size[n] = 1;     size[a] = height; size[c] = width;
+
+                    const u32 format = s_tileFormat[(key >> 16) & 255];
+                    // Recomeça a lista de vértices a cada troca de textura, para o hardware
+                    // não aplicar a textura nova no quad errado.
+                    if (format != bound) { b.texFormat(format); b.begin(GL_QUADS); bound = format; }
+                    b.color((u16)(key & 0x7FFF));
+                    for (int k = 0; k < 4; k++) {
+                        const v16* unit = &CubeVectors[CubeFaces[face * 4 + k] * 3];
+                        b.texCoordPacked(TEXTURE_PACK(
+                            (t16)(cornerU[layout][k] * size[axisU] * 16 * 16),
+                            (t16)(cornerV[layout][k] * size[axisV] * 16 * 16)));
+                        v16 v[3];
+                        for (int axis = 0; axis < 3; axis++)
+                            v[axis] = inttov16(cell[axis] - 4 + (unit[axis] ? size[axis] : 0));
+                        b.vertex16(v[0], v[1], v[2]);
+                    }
+                }
+    }
+    if (bound != s_atlasFormat) { b.texFormat(s_atlasFormat); b.begin(GL_QUADS); }  // o resto usa o atlas
+}
+#endif
+
 // Retorna true se o pedaço contém blocos da Crossed Mesh.
 bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, int originX, int originZ,
                        int band, int quadrant, DisplayListBuilder& b) {
@@ -474,7 +549,16 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
                     if (blockEmission(block) > level) level = blockEmission(block);
 
                     auto emitQuad = [&](bool tinted, u16 tint) {
-                        b.color(shade(tinted ? tint : (u16)RGB15(31, 31, 31), level, face));
+                        const u16 color = shade(tinted ? tint : (u16)RGB15(31, 31, 31), level, face);
+#if GREEDY_MESHING
+                        // Cubos inteiros ficam para o fim, para serem unidos.
+                        if (!blockIsPartial(block) && block != CACTUS && !(GRASS_SIDE_TINT && block == GRASS)) {
+                            s_faceKey[face][x - xOrigin][y - yStart][z - zOrigin] =
+                                0x80000000u | (u32)((s_tileY * 16 + s_tileX) << 16) | (color & 0x7FFF);
+                            return;
+                        }
+#endif
+                        b.color(color);
 
                         for (int corner = 0; corner < 4; corner++) {
                             int vertexIndex = CubeFaces[face * 4 + corner];
@@ -543,6 +627,9 @@ bool buildBandGeometry(ConstBlockData Chunk, const ChunkNeighbors& neighbors, in
         }
     }
 
+#if GREEDY_MESHING
+    emitMergedFaces(b);
+#endif
     b.end();
     return hasCrossed;
 }
@@ -743,6 +830,34 @@ bool drawLists(u32* const (&lists)[MESH_BAND_COUNT][MESH_QUADRANTS],
 }
 
 } // namespace
+
+void renderInitTileTextures(const uint16_t* atlas, int atlasTexture) {
+#if GREEDY_MESHING
+    s_atlasFormat = glGetTexParameter();
+    vramSetBankB(VRAM_B_TEXTURE);              // 256 tiles de 512 bytes = o banco inteiro
+    static u16 tile[16 * 16];                  // fora da pilha: a cópia usa DMA
+    for (int i = 0; i < 256; i++) {
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++) tile[y * 16 + x] = atlas[((i / 16) * 16 + y) * 256 + (i % 16) * 16 + x];
+        int name;
+        glGenTextures(1, &name);
+        glBindTexture(0, name);
+        glTexImage2D(0, 0, GL_RGBA, TEXTURE_SIZE_16, TEXTURE_SIZE_16, 0,
+                     TEXGEN_TEXCOORD | GL_TEXTURE_WRAP_S | GL_TEXTURE_WRAP_T, (u8*)tile);
+        s_tileFormat[i] = glGetTexParameter();
+    }
+    glBindTexture(0, atlasTexture);
+#else
+    (void)atlas;
+    (void)atlasTexture;
+#endif
+}
+
+void blockIconTile(uint8_t block, int* tileX, int* tileY) {
+    setTextureForBlock(block, 1);
+    *tileX = s_tileX;
+    *tileY = s_tileY;
+}
 
 void meshFreeBand(ChunkMesh& mesh, int band) {
     for (int q = 0; q < MESH_QUADRANTS; q++) {
