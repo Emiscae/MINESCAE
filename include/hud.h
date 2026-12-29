@@ -11,6 +11,17 @@ void hudSetImages(const uint8_t* hud);
 
 void hudSetSneaking(bool sneaking);  // destaca o botão (redesenha no próximo hudShow)
 void hudShow();                    // liga o modo bitmap e desenha tudo
-enum HudAction { HUD_NONE, HUD_DEBUG, HUD_VIEW, HUD_SNEAK };
+enum HudAction { HUD_NONE, HUD_DEBUG, HUD_VIEW, HUD_SNEAK, HUD_RESPAWN };
+
+// Sobrevivência: a hotbar e a mochila passam a ser as de state (nullptr = criativo).
+struct Survival;
+void hudSetSurvival(Survival* state);
 HudAction hudTouch(int x, int y);  // trata um toque e diz qual botão foi apertado
+// Ícones dos itens, a partir da folha gui/items.png (256x256). Chamar ao carregar.
+void hudLoadItems(const uint16_t* sheet);
+
+int hudSlot();                     // espaço selecionado (0..8)
+int hudItem();                     // item selecionado, ou -1 se for um bloco
+void hudReplaceItem(int item);     // troca o item do espaço selecionado
+void hudRefresh();                 // redesenha nome e hotbar
 uint8_t hudBlock();                // bloco do espaço selecionado

@@ -23,6 +23,8 @@ const int SEA_LEVEL = 64;
 #endif
 const float PI_F = 3.1415927f;
 
+inline int fastFloor(float v) { int i = (int)v; return v < (float)i ? i - 1 : i; }
+
 enum Stage {
     ST_BEGIN, ST_WATER_LAKE, ST_LAVA_LAKE, ST_CLAY, ST_SOIL, ST_COAL, ST_ORES,
     ST_EXTRA_ORES, ST_TREE_COUNT, ST_TREES, ST_FLOWERS, ST_PLANTS
@@ -32,6 +34,7 @@ struct LakePlan { bool active; int x, y, z; int column; };
 
 struct Populate {
     int chunkX, chunkZ;
+    int baseX, baseZ;
     Blocks blocks;
     int originIndex;                      // 0..3
     int ox, oz;
@@ -54,18 +57,23 @@ uint8_t s_lakeMask[16 * 16 * 8];
 // ---- acesso ao chunk alvo ---------------------------------------------------
 
 inline bool inTarget(int x, int y, int z) {
-    return y >= 0 && y < CHUNK_HEIGHT && (x >> 4) == s.chunkX && (z >> 4) == s.chunkZ;
+    return (uint32_t)y < CHUNK_HEIGHT &&
+           (uint32_t)(x - s.baseX) < CHUNK_SIZE &&
+           (uint32_t)(z - s.baseZ) < CHUNK_SIZE;
+}
+inline bool inReachXY(int x, int z, int margin) {
+    return x >= s.baseX - margin && x <= s.baseX + (CHUNK_SIZE - 1) + margin &&
+           z >= s.baseZ - margin && z <= s.baseZ + (CHUNK_SIZE - 1) + margin;
 }
 inline uint8_t* at(int x, int y, int z) {
-    return inTarget(x, y, z) ? &s.blocks[x & 15][y][z & 15] : nullptr;
+    return inTarget(x, y, z) ? &s.blocks[x - s.baseX][y][z - s.baseZ] : nullptr;
 }
 inline void put(int x, int y, int z, uint8_t block) {
-    if (uint8_t* b = at(x, y, z)) *b = block;
+    if (inTarget(x, y, z)) s.blocks[x - s.baseX][y][z - s.baseZ] = block;
 }
 // Fora do alvo não sabemos o bloco; BLOCK_ID_END nunca casa com nada.
 inline uint8_t get(int x, int y, int z) {
-    const uint8_t* b = at(x, y, z);
-    return b ? *b : (uint8_t)BLOCK_ID_END;
+    return inTarget(x, y, z) ? s.blocks[x - s.baseX][y][z - s.baseZ] : (uint8_t)BLOCK_ID_END;
 }
 
 inline bool airTerrain(int x, int y, int z) { return y >= SEA_LEVEL && !solidAt(x, y, z); }
@@ -91,6 +99,8 @@ bool planLake(uint8_t liquid) {
     }
     const int z = s.oz * 16 + s.rand.nextInt(16) + 8;
     if (liquid == LAVA && !(y < SEA_LEVEL || s.rand.nextInt(10) == 0)) return false;
+    // Se y < 4, makeLake sempre retornava antes de consumir qualquer sorteio.
+    if (y < 4) return false;
 
     s.lake.active = true;
     s.lake.x = x - 8;
@@ -103,7 +113,7 @@ bool planLake(uint8_t liquid) {
 // Calcula uma coluna de relevo por passo antes de testar o lago.
 bool lakeReady() {
     const int x0 = s.lake.x >> 2, z0 = s.lake.z >> 2;
-    const int x1 = (s.lake.x + 15) / 4 + 1, z1 = (s.lake.z + 15) / 4 + 1;
+    const int x1 = ((s.lake.x + 15) >> 2) + 1, z1 = ((s.lake.z + 15) >> 2) + 1;
     const int wide = x1 - x0 + 2, deep = z1 - z0 + 2;
     while (s.lake.column < wide * deep) {
         const int gx = x0 + s.lake.column / deep, gz = z0 + s.lake.column % deep;
@@ -113,13 +123,13 @@ bool lakeReady() {
     return true;
 }
 
-inline int lakeIndex(int x, int z, int y) { return (x * 16 + z) * 8 + y; }
+inline int lakeIndex(int x, int z, int y) { return (x << 7) | (z << 3) | y; }
 
-bool lakeBorder(int x, int z, int y) {
-    if (s_lakeMask[lakeIndex(x, z, y)]) return false;
-    return (x < 15 && s_lakeMask[lakeIndex(x + 1, z, y)]) || (x > 0 && s_lakeMask[lakeIndex(x - 1, z, y)]) ||
-           (z < 15 && s_lakeMask[lakeIndex(x, z + 1, y)]) || (z > 0 && s_lakeMask[lakeIndex(x, z - 1, y)]) ||
-           (y < 7 && s_lakeMask[lakeIndex(x, z, y + 1)]) || (y > 0 && s_lakeMask[lakeIndex(x, z, y - 1)]);
+inline bool lakeBorderIdx(int x, int z, int y, int idx) {
+    if (s_lakeMask[idx]) return false;
+    return (x < 15 && s_lakeMask[idx + 128]) || (x > 0 && s_lakeMask[idx - 128]) ||
+           (z < 15 && s_lakeMask[idx + 8])   || (z > 0 && s_lakeMask[idx - 8]) ||
+           (y < 7  && s_lakeMask[idx + 1])   || (y > 0 && s_lakeMask[idx - 1]);
 }
 
 void makeLake(uint8_t liquid) {
@@ -132,53 +142,69 @@ void makeLake(uint8_t liquid) {
     memset(s_lakeMask, 0, sizeof(s_lakeMask));
     const int blobs = s.rand.nextInt(4) + 4;
     for (int n = 0; n < blobs; n++) {
-        const double a = s.rand.nextDouble() * 6.0 + 3.0;
-        const double b = s.rand.nextDouble() * 4.0 + 2.0;
-        const double c = s.rand.nextDouble() * 6.0 + 3.0;
-        const float px = (float)(s.rand.nextDouble() * (16.0 - a - 2.0) + 1.0 + a / 2.0);
-        const float py = (float)(s.rand.nextDouble() * (8.0 - b - 4.0) + 2.0 + b / 2.0);
-        const float pz = (float)(s.rand.nextDouble() * (16.0 - c - 2.0) + 1.0 + c / 2.0);
-        const float ia = (float)(2.0 / a), ib = (float)(2.0 / b), ic = (float)(2.0 / c);
-        for (int lx = 1; lx < 15; lx++) {
-            const float dx = (lx - px) * ia;
-            for (int lz = 1; lz < 15; lz++) {
-                const float dz = (lz - pz) * ic;
-                if (dx * dx + dz * dz >= 1.0f) continue;
-                for (int ly = 1; ly < 7; ly++) {
-                    const float dy = (ly - py) * ib;
-                    if (dx * dx + dy * dy + dz * dz < 1.0f) s_lakeMask[lakeIndex(lx, lz, ly)] = 1;
+        // Ponto fixo Q12 (1.0 = 4096); nextQ24() avança o mesmo RNG que nextDouble().
+        const int32_t a12 = (int32_t)(((int64_t)s.rand.nextQ24() * 6) >> 12) + 3 * 4096;
+        const int32_t b12 = (int32_t)(((int64_t)s.rand.nextQ24() * 4) >> 12) + 2 * 4096;
+        const int32_t c12 = (int32_t)(((int64_t)s.rand.nextQ24() * 6) >> 12) + 3 * 4096;
+        const int32_t px12 = (int32_t)(((int64_t)s.rand.nextQ24() * (14 * 4096 - a12)) >> 24) + 4096 + (a12 >> 1);
+        const int32_t py12 = (int32_t)(((int64_t)s.rand.nextQ24() * (4 * 4096 - b12)) >> 24) + 8192 + (b12 >> 1);
+        const int32_t pz12 = (int32_t)(((int64_t)s.rand.nextQ24() * (14 * 4096 - c12)) >> 24) + 4096 + (c12 >> 1);
+
+        const int32_t ia12 = (2 << 24) / a12;
+        const int32_t ib12 = (2 << 24) / b12;
+        const int32_t ic12 = (2 << 24) / c12;
+
+        int32_t dx = ((4096 - px12) * ia12) >> 12;
+        const int32_t dzStart = ((4096 - pz12) * ic12) >> 12;
+        const int32_t dyStart = ((4096 - py12) * ib12) >> 12;
+
+        for (int lx = 1; lx < 15; lx++, dx += ia12) {
+            if (dx <= -4096 || dx >= 4096) continue;
+            const int32_t dx2 = dx * dx;
+            int32_t dz = dzStart;
+            for (int lz = 1; lz < 15; lz++, dz += ic12) {
+                if (dz <= -4096 || dz >= 4096) continue;
+                const int32_t flat = dx2 + dz * dz;
+                if (flat >= 16777216) continue;
+                const int32_t maxDy2 = 16777216 - flat;
+                int32_t dy = dyStart;
+                uint8_t* col = &s_lakeMask[(lx << 7) | (lz << 3)];
+                for (int ly = 1; ly < 7; ly++, dy += ib12) {
+                    if (dy > -4096 && dy < 4096 && dy * dy < maxDy2) col[ly] = 1;
                 }
             }
         }
     }
 
     // O lago só existe se a borda o segura: nada de líquido acima e chão sólido abaixo.
-    for (int lx = 0; lx < 16; lx++) {
+    for (int lx = 0, idx = 0; lx < 16; lx++) {
         for (int lz = 0; lz < 16; lz++) {
-            for (int ly = 0; ly < 8; ly++) {
-                if (!lakeBorder(lx, lz, ly)) continue;
+            for (int ly = 0; ly < 8; ly++, idx++) {
+                if (!lakeBorderIdx(lx, lz, ly, idx)) continue;
                 if (ly >= 4 ? waterTerrain(x + lx, y + ly, z + lz) : !solidAt(x + lx, y + ly, z + lz)) return;
             }
         }
     }
 
-    for (int lx = 0; lx < 16; lx++)
+    for (int lx = 0, idx = 0; lx < 16; lx++)
         for (int lz = 0; lz < 16; lz++)
-            for (int ly = 0; ly < 8; ly++)
-                if (s_lakeMask[lakeIndex(lx, lz, ly)]) put(x + lx, y + ly, z + lz, ly >= 4 ? (uint8_t)AIR : liquid);
+            for (int ly = 0; ly < 8; ly++, idx++)
+                if (s_lakeMask[idx]) put(x + lx, y + ly, z + lz, ly >= 4 ? (uint8_t)AIR : liquid);
 
     // Terra exposta pelo lago volta a ter grama.
     for (int lx = 0; lx < 16; lx++)
-        for (int lz = 0; lz < 16; lz++)
+        for (int lz = 0; lz < 16; lz++) {
+            const int base = (lx << 7) | (lz << 3);
             for (int ly = 4; ly < 8; ly++)
-                if (s_lakeMask[lakeIndex(lx, lz, ly)] && get(x + lx, y + ly - 1, z + lz) == DIRT)
+                if (s_lakeMask[base | ly] && get(x + lx, y + ly - 1, z + lz) == DIRT)
                     put(x + lx, y + ly - 1, z + lz, GRASS);
+        }
 
     if (liquid != LAVA) return;
-    for (int lx = 0; lx < 16; lx++) {
+    for (int lx = 0, idx = 0; lx < 16; lx++) {
         for (int lz = 0; lz < 16; lz++) {
-            for (int ly = 0; ly < 8; ly++) {
-                if (!lakeBorder(lx, lz, ly)) continue;
+            for (int ly = 0; ly < 8; ly++, idx++) {
+                if (!lakeBorderIdx(lx, lz, ly, idx)) continue;
                 if ((ly < 4 || s.rand.nextInt(2) != 0) && solidAt(x + lx, y + ly, z + lz))
                     put(x + lx, y + ly, z + lz, STONE);
             }
@@ -220,7 +246,6 @@ void planDungeons() {
 
 bool hasOpenings(const DungeonRoom& r) {
     const int width = 2 * r.rx + 3, depth = 2 * r.rz + 3;
-    // n = altura dentro da sala: 0 = chão, 1..4 = paredes, 5 = teto.
     auto carved = [&](int i, int k, int n) { return ((r.carved[i][k] >> n) & 1) != 0; };
 
     int openings = 0;
@@ -246,11 +271,10 @@ void buildDungeon(const DungeonRoom& r) {
             put(bx, r.y - 1, bz, moss.nextInt(4) != 0 ? MOSSY_COBBLE : COBBLESTONE);
             for (int n = 1; n <= 4; n++) {
                 const int by = r.y - 1 + n;
-                // Na parede, a abertura da caverna (e o que fica sobre ela) continua aberta.
-                if (!at(bx, by, bz)) continue;      // de outro chunk
+                if (!inTarget(bx, by, bz)) continue;      // de outro chunk
                 const bool open = !wall || carved(i, k, n) || carved(i, k, n - 1) ||
                                   !solidAt(bx, by, bz);
-                put(bx, by, bz, open ? (uint8_t)AIR : (uint8_t)COBBLESTONE);
+                s.blocks[bx - s.baseX][by][bz - s.baseZ] = open ? (uint8_t)AIR : (uint8_t)COBBLESTONE;
             }
         }
     put(r.x - r.rx, r.y, r.z, CHEST);
@@ -292,45 +316,69 @@ void vein(int x, int y, int z, int size, uint8_t block, uint8_t replaces) {
     const int lift0 = s.rand.nextInt(3);
     const int lift1 = s.rand.nextInt(3);
 
-    // Veio longe do chunk: só consome os sorteios.
-    const int reach = size / 4 + 3;
-    const int minX = s.chunkX * 16 - reach, minZ = s.chunkZ * 16 - reach;
-    const bool near = x + 8 >= minX && x + 8 <= minX + 15 + 2 * reach &&
-                      z + 8 >= minZ && z + 8 <= minZ + 15 + 2 * reach;
-    const float spreadX = near ? mcSin(angle) * size / 8.0f : 0.0f;
-    const float spreadZ = near ? mcCos(angle) * size / 8.0f : 0.0f;
+    // Alcance horizontal máximo: size/8 + size/16 + 0.5 = 3*size/16 + 0.5 (com folga).
+    const int reach = ((size * 3) >> 4) + 2;
+    if (!inReachXY(x + 8, z + 8, reach)) {
+        s.rand.skip((uint32_t)(2 * (size + 1)));   // cada nextDouble são 2 passos
+        return;
+    }
+
+    const float spreadX = mcSin(angle) * size * 0.125f;
+    const float spreadZ = mcCos(angle) * size * 0.125f;
     const float x0 = (float)(x + 8) + spreadX, x1 = (float)(x + 8) - spreadX;
     const float z0 = (float)(z + 8) + spreadZ, z1 = (float)(z + 8) - spreadZ;
-    const int y0 = y + lift0 + 2;
-    const int y1 = y + lift1 + 2;
+    const float y0 = (float)(y + lift0 + 2);
+    const float y1 = (float)(y + lift1 + 2);
 
-    if (!near) { s.rand.skip(2 * (size + 1)); return; }   // cada nextDouble são 2 passos
+    const float invSize = 1.0f / (float)size;
+    const float stepX = (x1 - x0) * invSize;
+    const float stepY = (y1 - y0) * invSize;
+    const float stepZ = (z1 - z0) * invSize;
+    const float angStep = PI_F * invSize;
+    const float thicknessScale = (float)size * (1.0f / (16.0f * (float)NOISE_ONE));
 
-    for (int l = 0; l <= size; l++) {
-        const double random = s.rand.nextDouble();
-        const float t = (float)l / (float)size;
-        const float px = x0 + (x1 - x0) * t;
-        const float py = y0 + (float)(y1 - y0) * t;
-        const float pz = z0 + (z1 - z0) * t;
-        const float thickness = (float)(random * size / 16.0);
-        const float r = ((mcSin((float)l * PI_F / (float)size) + 1.0f) * thickness + 1.0f) / 2.0f;
-        const float inv = 1.0f / r;
+    const int xLo = s.baseX, xHi = s.baseX + 15;
+    const int zLo = s.baseZ, zHi = s.baseZ + 15;
 
-        const int bx0 = (int)floorf(px - r), bx1 = (int)floorf(px + r);
-        const int by0 = (int)floorf(py - r), by1 = (int)floorf(py + r);
-        const int bz0 = (int)floorf(pz - r), bz1 = (int)floorf(pz + r);
-        for (int bx = bx0; bx <= bx1; bx++) {
-            if ((bx >> 4) != s.chunkX) continue;
-            const float dx = (bx + 0.5f - px) * inv;
-            if (dx * dx >= 1.0f) continue;
-            for (int by = by0; by <= by1; by++) {
-                const float dy = (by + 0.5f - py) * inv;
-                if (dx * dx + dy * dy >= 1.0f) continue;
-                for (int bz = bz0; bz <= bz1; bz++) {
-                    const float dz = (bz + 0.5f - pz) * inv;
-                    if (dx * dx + dy * dy + dz * dz >= 1.0f) continue;
-                    uint8_t* b = at(bx, by, bz);
-                    if (b && *b == replaces) *b = block;
+    float px = x0, py = y0, pz = z0, ang = 0.0f;
+    for (int l = 0; l <= size; l++, ang += angStep, px += stepX, py += stepY, pz += stepZ) {
+        const float thickness = (float)s.rand.nextQ24() * thicknessScale;
+        const float r = ((mcSin(ang) + 1.0f) * thickness + 1.0f) * 0.5f;
+
+        int bx0 = fastFloor(px - r), bx1 = fastFloor(px + r);
+        int by0 = fastFloor(py - r), by1 = fastFloor(py + r);
+        int bz0 = fastFloor(pz - r), bz1 = fastFloor(pz + r);
+        if (bx1 < xLo || bx0 > xHi || bz1 < zLo || bz0 > zHi || by1 < 0 || by0 >= CHUNK_HEIGHT) continue;
+        if (bx0 < xLo) bx0 = xLo;
+        if (bx1 > xHi) bx1 = xHi;
+        if (by0 < 0) by0 = 0;
+        if (by1 >= CHUNK_HEIGHT) by1 = CHUNK_HEIGHT - 1;
+        if (bz0 < zLo) bz0 = zLo;
+        if (bz1 > zHi) bz1 = zHi;
+
+        // Teste elipsoidal em ponto fixo Q12 (r >= 0.5 => inv12 <= 8192).
+        const int32_t inv12 = (int32_t)(4096.0f / r);
+        int32_t dx = (int32_t)((bx0 + 0.5f - px) * inv12);
+        const int32_t dyStart = (int32_t)((by0 + 0.5f - py) * inv12);
+        const int32_t dzStart = (int32_t)((bz0 + 0.5f - pz) * inv12);
+
+        for (int bx = bx0; bx <= bx1; bx++, dx += inv12) {
+            if (dx <= -4096 || dx >= 4096) continue;
+            const int32_t dx2 = dx * dx;
+            const int lx = bx - xLo;
+            int32_t dy = dyStart;
+            for (int by = by0; by <= by1; by++, dy += inv12) {
+                if (dy <= -4096 || dy >= 4096) continue;
+                const int32_t xy2 = dx2 + dy * dy;
+                if (xy2 >= 16777216) continue;
+                const int32_t maxDz2 = 16777216 - xy2;
+                uint8_t* row = s.blocks[lx][by];
+                int32_t dz = dzStart;
+                for (int bz = bz0; bz <= bz1; bz++, dz += inv12) {
+                    if (dz > -4096 && dz < 4096 && dz * dz < maxDz2) {
+                        uint8_t& b = row[bz - zLo];
+                        if (b == replaces) b = block;
+                    }
                 }
             }
         }
@@ -349,13 +397,13 @@ void veins(int count, int size, int height, uint8_t block) {
 // ---- árvores ----------------------------------------------------------------
 
 void leaf(int x, int y, int z, uint8_t leaves) {
-    uint8_t* b = at(x, y, z);
-    if (b && (*b == AIR || blockIsPlant(*b) || *b == SNOW_LAYER)) *b = leaves;
+    if (uint8_t* b = at(x, y, z))
+        if (*b == AIR || blockIsPlant(*b) || *b == SNOW_LAYER) *b = leaves;
 }
 
 void trunk(int x, int y, int z, uint8_t log) {
-    uint8_t* b = at(x, y, z);
-    if (b && (*b == AIR || blockIsPlant(*b) || blockIsLeaves(*b))) *b = log;
+    if (uint8_t* b = at(x, y, z))
+        if (*b == AIR || blockIsPlant(*b) || blockIsLeaves(*b)) *b = log;
 }
 
 // Há chão de grama/terra para uma árvore em (x, z)? Retorna o y acima dele, ou -1.
@@ -396,6 +444,8 @@ void pine(int x, int z) {
     const int height = s.rand.nextInt(5) + 7;
     const int bare = height - s.rand.nextInt(2) - 3;
     const int maxRadius = 1 + s.rand.nextInt(height - bare + 1);
+    // pine() não consome mais RNG depois daqui: pode pular fora do alcance sem chamar treeBase().
+    if (!inReachXY(x, z, maxRadius)) return;
     const int y = treeBase(x, z);
     if (y < 0 || y + height + 1 > CHUNK_HEIGHT) return;
 
@@ -436,14 +486,16 @@ void spruce(int x, int z) {
 // Carvalho grande: copa formada por "cachos" ligados ao tronco por galhos.
 void bigOak(int x, int z) {
     JavaRandom rand((uint64_t)s.rand.nextLong());
+    // bigOak() usa RNG próprio depois do nextLong(); alcance horizontal máximo < 10 blocos.
+    if (!inReachXY(x, z, 10)) return;
     const int y = treeBase(x, z);
     if (y < 0) return;
     const int limit = 5 + rand.nextInt(12);
     if (y + limit + 4 >= CHUNK_HEIGHT) return;
 
-    int height = (int)(limit * 0.618);
+    int height = (int)(limit * 0.618f);
     if (height >= limit) height = limit - 1;
-    int perLayer = (int)(1.382 + (limit / 13.0) * (limit / 13.0));
+    int perLayer = (int)(1.382f + (limit / 13.0f) * (limit / 13.0f));
     if (perLayer < 1) perLayer = 1;
 
     struct Node { int x, y, z, base; };
@@ -454,15 +506,15 @@ void bigOak(int x, int z) {
 
     for (int ly = y + limit - 6, rel = limit - 5; rel >= 0; ly--, rel--) {
         if ((float)rel < limit * 0.3f) continue;
-        const float half = limit / 2.0f, off = limit / 2.0f - rel;
+        const float half = limit * 0.5f, off = half - rel;
         const float size = (off == 0.0f ? half : (fabsf(off) >= half ? 0.0f : sqrtf(half * half - off * off))) * 0.5f;
         for (int n = 0; n < perLayer && count < 48; n++) {
             const float a = rand.nextFloat();
             const float b = rand.nextFloat();
             const float distance = size * (a + 0.328f);
-            const float angle = b * 2.0f * 3.14159f;
-            const int nx = (int)floorf(distance * sinf(angle) + x + 0.5f);
-            const int nz = (int)floorf(distance * cosf(angle) + z + 0.5f);
+            const float angle = b * (2.0f * PI_F);
+            const int nx = fastFloor(distance * mcSin(angle) + x + 0.5f);
+            const int nz = fastFloor(distance * mcCos(angle) + z + 0.5f);
             const float span = sqrtf((float)((nx - x) * (nx - x) + (nz - z) * (nz - z)));
             const float attach = ly - span * 0.381f;
             nodes[count++] = { nx, ly, nz, attach > crown ? crown : (int)attach };
@@ -474,10 +526,12 @@ void bigOak(int x, int z) {
         for (int i = 0; i < 5; i++) {
             const float radius = (i == 0 || i == 4) ? 2.0f : 3.0f;
             const int r = (int)(radius + 0.618f);
+            const float r2 = radius * radius;
             for (int dx = -r; dx <= r; dx++) {
+                const float fx = abs(dx) + 0.5f;
                 for (int dz = -r; dz <= r; dz++) {
-                    const float fx = abs(dx) + 0.5f, fz = abs(dz) + 0.5f;
-                    if (fx * fx + fz * fz <= radius * radius)
+                    const float fz = abs(dz) + 0.5f;
+                    if (fx * fx + fz * fz <= r2)
                         leaf(nodes[n].x + dx, nodes[n].y + i, nodes[n].z + dz, LEAVES);
                 }
             }
@@ -486,15 +540,17 @@ void bigOak(int x, int z) {
     for (int i = 0; i <= height; i++) trunk(x, y + i, z, LOG);
     for (int n = 0; n < count; n++) {
         const Node& node = nodes[n];
-        if (node.base - y < limit * 0.2) continue;
+        if (node.base - y < limit * 0.2f) continue;
         const int dx = node.x - x, dy = node.y - node.base, dz = node.z - z;
         int steps = abs(dx);
         if (abs(dy) > steps) steps = abs(dy);
         if (abs(dz) > steps) steps = abs(dz);
+        if (steps <= 0) continue;
+        const float inv = 1.0f / (float)steps;
         for (int i = 1; i <= steps; i++) {
-            const float t = (float)i / steps;
-            trunk((int)floorf(x + dx * t + 0.5f), (int)floorf(node.base + dy * t + 0.5f),
-                  (int)floorf(z + dz * t + 0.5f), LOG);
+            const float t = (float)i * inv;
+            trunk(fastFloor(x + dx * t + 0.5f), fastFloor(node.base + dy * t + 0.5f),
+                  fastFloor(z + dz * t + 0.5f), LOG);
         }
     }
 }
@@ -506,10 +562,10 @@ int treeCount() {
         int64_t value;
         perlinOctaves3D(&treeNoise[o], 1, &value, s.ox * 16 * 0.5 * d, 0.0, s.oz * 16 * 0.5 * d,
                         1, 1, 1, 1.0, 1.0, 1.0);
-        sum += value * (1 << o);
+        sum += value << o;
     }
-    const double noise = (double)sum / NOISE_ONE;
-    const int base = (int)((noise / 8.0 + s.rand.nextDouble() * 4.0 + 4.0) / 3.0);
+    const int64_t num = (sum >> 3) + ((int64_t)s.rand.nextQ24() << 2) + (4LL << 24);
+    const int base = (int)(num / (3LL * NOISE_ONE));
 
     int count = s.rand.nextInt(10) == 0 ? 1 : 0;
     switch (s.biome) {
@@ -524,8 +580,6 @@ int treeCount() {
 void oneTree() {
     const int x = s.ox * 16 + s.rand.nextInt(16) + 8;
     const int z = s.oz * 16 + s.rand.nextInt(16) + 8;
-    // Longe demais para alcançar o chunk? Ainda precisa consumir os mesmos sorteios,
-    // o que as funções de árvore fazem sozinhas (put/leaf ignoram o que cai fora).
     switch (s.biome) {
         case BIOME_TAIGA:
             if (s.rand.nextInt(3) == 0) pine(x, z); else spruce(x, z);
@@ -567,40 +621,42 @@ Point jitter(const Point& p) {
     return q;
 }
 
-bool shaded(int x, int y, int z) {
+// Só chamada quando (lx, y, lz) já está confirmado dentro do chunk alvo.
+bool shadedLocal(int lx, int y, int lz) {
     for (int above = y + 1; above < CHUNK_HEIGHT; above++)
-        if (get(x, above, z) != AIR) return true;
+        if (s.blocks[lx][above][lz] != AIR) return true;
     return false;
 }
 
 void plant(const Point& p, uint8_t block) {
-    if (get(p.x, p.y, p.z) != AIR) return;
-    const uint8_t below = get(p.x, p.y - 1, p.z);
+    if (!inTarget(p.x, p.y, p.z)) return;
+    const int lx = p.x - s.baseX, lz = p.z - s.baseZ;
+    if (s.blocks[lx][p.y][lz] != AIR) return;
+    if (p.y == 0) return;
+    const uint8_t below = s.blocks[lx][p.y - 1][lz];
     bool ok;
     if (block == BROWN_MUSHROOM || block == RED_MUSHROOM)
-        ok = (below == STONE || below == DIRT || below == GRASS || below == GRAVEL) && shaded(p.x, p.y, p.z);
+        ok = (below == STONE || below == DIRT || below == GRASS || below == GRAVEL) && shadedLocal(lx, p.y, lz);
     else if (block == DEAD_BUSH)
         ok = below == SAND;
     else
         ok = below == GRASS || below == DIRT;
-    if (ok) put(p.x, p.y, p.z, block);
+    if (ok) s.blocks[lx][p.y][lz] = block;
 }
 
 void flowerPatch(uint8_t block) {
     const Point center = randomPoint();
+    if (!inReachXY(center.x, center.z, 7)) { s.rand.skip(64 * 6); return; }
     for (int i = 0; i < 64; i++) plant(jitter(center), block);
 }
 
 // Grama alta e arbustos começam descendo do y sorteado até encontrar o chão.
 void groundPatch(uint8_t block, int tries) {
     Point center = randomPoint();
-    // Só calcula o relevo se o tufo puder alcançar este chunk.
-    const int minX = s.chunkX * 16 - 7, minZ = s.chunkZ * 16 - 7;
-    if (center.x >= minX && center.x < minX + 30 && center.z >= minZ && center.z < minZ + 30) {
-        int top = surfaceHeight(center.x, center.z);
-        if (top < SEA_LEVEL - 1) top = SEA_LEVEL - 1;
-        if (center.y > top) center.y = top;
-    }
+    if (!inReachXY(center.x, center.z, 7)) { s.rand.skip((uint32_t)(tries * 6)); return; }
+    int top = surfaceHeight(center.x, center.z);
+    if (top < SEA_LEVEL - 1) top = SEA_LEVEL - 1;
+    if (center.y > top) center.y = top;
     for (int i = 0; i < tries; i++) plant(jitter(center), block);
 }
 
@@ -622,29 +678,15 @@ int grassCount() {
     }
 }
 
-void flowersAndGrass() {
-    for (int i = flowerCount(); i > 0; i--) flowerPatch(DANDELION);
-    for (int i = grassCount(); i > 0; i--) {
-        uint8_t block = TALL_GRASS;
-        if (s.biome == BIOME_RAINFOREST && s.rand.nextInt(3) != 0) block = FERN;
-        groundPatch(block, 128);
-    }
-    if (s.biome == BIOME_DESERT)
-        for (int i = 0; i < 2; i++) groundPatch(DEAD_BUSH, 4);
-    if (s.rand.nextInt(2) == 0) flowerPatch(ROSE);
-    if (s.rand.nextInt(4) == 0) flowerPatch(BROWN_MUSHROOM);
-    if (s.rand.nextInt(8) == 0) flowerPatch(RED_MUSHROOM);
-}
-
 void sugarCane() {
     const Point center = randomPoint();
+    if (center.y != SEA_LEVEL) { s.rand.skip(20 * 4); return; }   // 127/128 vezes sai aqui
     for (int i = 0; i < 20; i++) {
         int a = s.rand.nextInt(4), b = s.rand.nextInt(4);
         const int x = center.x + a - b;
         a = s.rand.nextInt(4); b = s.rand.nextInt(4);
         const int z = center.z + a - b;
         const int y = center.y;
-        if (y != SEA_LEVEL) continue;             // só na margem do mar
         if (!airTerrain(x, y, z)) continue;
         if (!(waterTerrain(x - 1, y - 1, z) || waterTerrain(x + 1, y - 1, z) ||
               waterTerrain(x, y - 1, z - 1) || waterTerrain(x, y - 1, z + 1))) continue;
@@ -658,14 +700,20 @@ void sugarCane() {
 
 void pumpkins() {
     const Point center = randomPoint();
+    if (!inReachXY(center.x, center.z, 7)) { s.rand.skip(64 * 6); return; }
     for (int i = 0; i < 64; i++) {
         const Point p = jitter(center);
-        if (get(p.x, p.y, p.z) == AIR && get(p.x, p.y - 1, p.z) == GRASS) put(p.x, p.y, p.z, PUMPKIN);
+        if (inTarget(p.x, p.y, p.z) && p.y > 0) {
+            const int lx = p.x - s.baseX, lz = p.z - s.baseZ;
+            if (s.blocks[lx][p.y][lz] == AIR && s.blocks[lx][p.y - 1][lz] == GRASS)
+                s.blocks[lx][p.y][lz] = PUMPKIN;
+        }
     }
 }
 
 void cacti() {
     const Point center = randomPoint();
+    if (center.y < SEA_LEVEL - 3 || center.y > 123) { s.rand.skip(10 * 6); return; }
     for (int i = 0; i < 10; i++) {
         const Point p = jitter(center);
         if (p.y < SEA_LEVEL || p.y > 120 || !airTerrain(p.x, p.y, p.z)) continue;
@@ -675,8 +723,7 @@ void cacti() {
             const int y = p.y + h;
             const uint8_t below = get(p.x, y - 1, p.z);
             if (get(p.x, y, p.z) != AIR || (below != SAND && below != CACTUS)) break;
-            // Cacto não pode encostar em blocos pelos lados.
-            const int side[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
+            static const int8_t side[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
             bool free = true;
             for (int d = 0; d < 4; d++) {
                 const uint8_t n = get(p.x + side[d][0], y, p.z + side[d][1]);
@@ -688,13 +735,6 @@ void cacti() {
     }
 }
 
-void otherPlants() {
-    for (int i = 0; i < 10; i++) sugarCane();
-    if (s.rand.nextInt(32) == 0) pumpkins();
-    if (s.biome == BIOME_DESERT)
-        for (int i = 0; i < 10; i++) cacti();
-}
-
 // ---- neve -------------------------------------------------------------------
 
 void snowColumn(int lx, int lz) {
@@ -704,8 +744,10 @@ void snowColumn(int lx, int lz) {
     y++;
     if (y >= CHUNK_HEIGHT || s.blocks[lx][y][lz] != AIR) return;
     if (ground == ICE || ground == WATER || ground == LAVA || ground == CACTUS) return;
-    const Climate c = biomeClimate(s.chunkX * 16 + lx, s.chunkZ * 16 + lz);
-    if (c.temperature - (y - 64) / 64.0 * 0.3 < 0.5) s.blocks[lx][y][lz] = SNOW_LAYER;
+    // Lê do cache de bioma preenchido em chunk.cpp (em Q16; 0.3 / 64 * 65536 = 307.2).
+    int32_t t16, h16;
+    biomeClimateCachedQ16(s.baseX + lx, s.baseZ + lz, t16, h16);
+    if (t16 - (y - 64) * 307 < 32768) s.blocks[lx][y][lz] = SNOW_LAYER;
 }
 
 struct VeinSet { uint8_t count, size, height, block; };
@@ -782,6 +824,8 @@ namespace terrain {
 void populateBegin(int chunkX, int chunkZ, Blocks blocks) {
     s.chunkX = chunkX;
     s.chunkZ = chunkZ;
+    s.baseX = chunkX * 16;
+    s.baseZ = chunkZ * 16;
     s.blocks = blocks;
     s.originIndex = 0;
     s.snowRow = 0;
@@ -802,13 +846,17 @@ bool populateStep() {
         return false;
     }
     if (s.originIndex >= 4) {
-        for (int z = 0; z < 16; z++) snowColumn(s.snowRow, z);
-        return ++s.snowRow >= 16;
+        // Com cache Q16 a neve é barata: processa 2 fileiras por passo.
+        for (int r = 0; r < 2 && s.snowRow < 16; r++, s.snowRow++)
+            for (int z = 0; z < 16; z++) snowColumn(s.snowRow, z);
+        return s.snowRow >= 16;
     }
 
     switch (s.stage) {
         case ST_BEGIN: {
-            s.biome = biomeFromClimate(biomeClimate(s.ox * 16 + 16, s.oz * 16 + 16));
+            int32_t t16, h16;
+            biomeClimateCachedQ16(s.ox * 16 + 16, s.oz * 16 + 16, t16, h16);
+            s.biome = biomeFromClimateQ16(t16, h16);
             s.rand.setSeed(worldSeed);
             const int64_t a = s.rand.nextLong() / 2 * 2 + 1;
             const int64_t b = s.rand.nextLong() / 2 * 2 + 1;
@@ -819,8 +867,15 @@ bool populateStep() {
         }
         case ST_WATER_LAKE:
             if (s.lake.active) {
-                if (!lakeReady()) break;
-                makeLake(WATER);
+                if (s.lake.x + 15 < s.baseX || s.lake.x > s.baseX + 15 ||
+                    s.lake.z + 15 < s.baseZ || s.lake.z > s.baseZ + 15) {
+                    // Fora do chunk e y >= 4 garantido por planLake: só avança o RNG.
+                    const int blobs = s.rand.nextInt(4) + 4;
+                    s.rand.skip((uint32_t)(blobs * 12));
+                } else {
+                    if (!lakeReady()) break;
+                    makeLake(WATER);
+                }
             }
             planLake(LAVA);
             s.stage = ST_LAVA_LAKE;
@@ -865,8 +920,6 @@ bool populateStep() {
             s.stage = ST_EXTRA_ORES;
             break;
         case ST_EXTRA_ORES: {
-            // Minérios a mais, além dos da Beta. Usam um sorteio separado, então
-            // o resto do mundo (árvores, plantas) não muda.
             const JavaRandom main = s.rand;
             s.rand = s.oreRand;
             const bool done = veinStep(EXTRA_VEINS, 5, ORE_EXTRA_PASSES);

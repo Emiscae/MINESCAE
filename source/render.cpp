@@ -853,8 +853,9 @@ void renderInitTileTextures(const uint16_t* atlas, int atlasTexture) {
 #endif
 }
 
-void blockIconTile(uint8_t block, int* tileX, int* tileY) {
-    setTextureForBlock(block, 1);
+void blockIconTile(uint8_t block, int face, int* tileX, int* tileY) {
+    setTextureForBlock(block, face);
+    if (block == GRASS && face != 5 && !GRASS_SIDE_TINT) setTextureTile(3, 0, face);   // como no mundo
     *tileX = s_tileX;
     *tileY = s_tileY;
 }

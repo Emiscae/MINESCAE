@@ -9,6 +9,7 @@ struct BlockHit {
     int nx, ny, nz;    // face atingida (0,0,0 se o olho está dentro da caixa)
     uint8_t block;
     Aabb box;          // caixa de seleção, em coordenadas do mundo
+    float distance;    // do olho até a face atingida
 };
 
 // Primeiro bloco cuja caixa de seleção o raio atravessa. (dx, dy, dz) é unitário.

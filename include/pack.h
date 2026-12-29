@@ -17,6 +17,11 @@ void skinNext();
 void packSave();
 
 // atlas (256x256), hud e skin já vêm com o conteúdo embutido; só o achado é trocado.
-void packLoad(uint16_t* atlas, uint8_t* hud, uint8_t* skin);
+// mobs = 6 texturas 64x32 (porco, vaca, ovelha, lã, galinha, zumbi).
+// items = folha gui/items.png 256x256 (ou nullptr).
+void packLoad(uint16_t* atlas, uint8_t* hud, uint8_t* skin, uint8_t* mobs, uint16_t* items);
+
+// Só os blocos do pacote escolhido (para o fundo do menu).
+void packLoadTerrain(uint16_t* atlas);
 
 const char* packStatus();   // resumo para a tela de debug

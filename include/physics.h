@@ -17,4 +17,5 @@ bool collides(float x, float y, float z);
 // Move o jogador até onde der (Y, depois X, depois Z), subindo degraus se estiver no chão.
 // Retorna true se terminou o movimento apoiado no chão; *hitY indica batida no chão ou teto.
 bool movePlayer(float* x, float* y, float* z, float dx, float dy, float dz,
-                bool wasGrounded, bool* hitY);
+                bool wasGrounded, bool* hitY,
+                float half = PLAYER_HALF_WIDTH, float height = PLAYER_HEIGHT);

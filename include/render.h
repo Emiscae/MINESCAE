@@ -12,7 +12,7 @@
 #define MESH_QUADRANTS 4
 
 // Ocultar cavernas: 1 = ligado (menos polígonos), 0 = desligado (desenha todas).
-#define CAVE_CULLING 0
+#define CAVE_CULLING 1
 // Com o ocultamento ligado: quantos blocos caverna adentro, a partir de uma
 // abertura para o céu, ainda são desenhados. Maior = menos agressivo.
 #define CAVE_VISIBLE_DEPTH 8
@@ -73,8 +73,8 @@ struct ChunkMesh {
     uint32_t* crossed[MESH_BAND_COUNT][MESH_QUADRANTS];  // Crossed Mesh (POLY_CULL_NONE)
 };
 
-// Tile do atlas usado como ícone do bloco (face lateral).
-void blockIconTile(uint8_t block, int* tileX, int* tileY);
+// Tile do atlas de uma face do bloco, para os ícones (1 e 2 = lados, 5 = topo).
+void blockIconTile(uint8_t block, int face, int* tileX, int* tileY);
 
 void renderBlock(int x, int y, int z, uint8_t Chunk[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE]);
 

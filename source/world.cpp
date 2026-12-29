@@ -68,29 +68,52 @@ bool inWindow(int dx, int dz) {
 }
 
 // ---------------------------------------------------------------------------
-// Registro de edições (sobrevive ao chunk ser descarregado)
+// Registro de edições com hash de 256 buckets (reaproveita os 2 bytes de padding)
 // ---------------------------------------------------------------------------
 
-struct Edit { int32_t x, z; uint8_t y, block; };
+struct Edit { int32_t x, z; uint8_t y, block; int16_t next; };
 const int EDIT_CAPACITY = 6144;        // a água corrente gera muitas edições
+const int EDIT_BUCKETS = 256;
 Edit s_edits[EDIT_CAPACITY];
+int16_t s_bucketHead[EDIT_BUCKETS];
 int s_editCount = 0;
 int s_editNext = 0;
 
+inline int editBucket(int cx, int cz) {
+    return (int)((((uint32_t)cx * 31u) ^ ((uint32_t)cz * 17u)) & (EDIT_BUCKETS - 1));
+}
+
+void unlinkEdit(int idx) {
+    const int b = editBucket(chunkOf(s_edits[idx].x), chunkOf(s_edits[idx].z));
+    int prev = -1;
+    for (int cur = s_bucketHead[b]; cur >= 0; cur = s_edits[cur].next) {
+        if (cur == idx) {
+            if (prev < 0) s_bucketHead[b] = s_edits[cur].next;
+            else s_edits[prev].next = s_edits[cur].next;
+            return;
+        }
+        prev = cur;
+    }
+}
+
 void recordEdit(int x, int y, int z, uint8_t block) {
-    for (int i = 0; i < s_editCount; i++) {
+    const int b = editBucket(chunkOf(x), chunkOf(z));
+    for (int i = s_bucketHead[b]; i >= 0; i = s_edits[i].next) {
         if (s_edits[i].x == x && s_edits[i].z == z && s_edits[i].y == y) {
             s_edits[i].block = block;
             return;
         }
     }
-    Edit e = { x, z, (uint8_t)y, block };
+    int idx;
     if (s_editCount < EDIT_CAPACITY) {
-        s_edits[s_editCount++] = e;
+        idx = s_editCount++;
     } else {
-        s_edits[s_editNext] = e;               // cheio: sobrescreve a mais antiga
+        idx = s_editNext;
         s_editNext = (s_editNext + 1) % EDIT_CAPACITY;
+        unlinkEdit(idx);               // cheio: remove a ligação antiga antes de sobrescrever
     }
+    s_edits[idx] = { x, z, (uint8_t)y, block, s_bucketHead[b] };
+    s_bucketHead[b] = (int16_t)idx;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,15 +133,16 @@ uint32_t s_liquidNow = 0;
 void scheduleLiquid(LiquidQueue& q, int x, int y, int z) {
     if (y < 0 || y >= CHUNK_HEIGHT || q.count == LIQUID_QUEUE) return;
     for (int i = 0; i < q.count; i++) {
-        const LiquidCell& c = q.cells[(q.head + i) % LIQUID_QUEUE];
+        const LiquidCell& c = q.cells[(q.head + i) & (LIQUID_QUEUE - 1)];
         if (c.x == x && c.y == y && c.z == z) return;
     }
     LiquidCell c = { x, z, y, s_liquidNow + q.delay };
-    q.cells[(q.head + q.count++) % LIQUID_QUEUE] = c;
+    q.cells[(q.head + q.count++) & (LIQUID_QUEUE - 1)] = c;
 }
 
 void applyEdits(Slot& s) {
-    for (int i = 0; i < s_editCount; i++) {
+    const int b = editBucket(s.cx, s.cz);
+    for (int i = s_bucketHead[b]; i >= 0; i = s_edits[i].next) {
         const Edit& e = s_edits[i];
         if (chunkOf(e.x) == s.cx && chunkOf(e.z) == s.cz)
             s.blocks[localOf(e.x)][e.y][localOf(e.z)] = e.block;
@@ -166,13 +190,20 @@ void notifyNeighbors(const Slot& s) {
         if (!n || !n->meshed) continue;
 
         for (int y = 0; y < CHUNK_HEIGHT; y++) {
+            const int band = y / MESH_BAND_HEIGHT;
+            // Se a faixa já está suja, pula direto para a próxima.
+            if (n->dirty[band]) { y = (band + 1) * MESH_BAND_HEIGHT - 1; continue; }
             for (int i = 0; i < CHUNK_SIZE; i++) {
                 uint8_t mine, theirs;   // mine = borda do vizinho n, theirs = borda do chunk novo
                 if (d == 0)      { mine = n->blocks[CHUNK_SIZE - 1][y][i]; theirs = s.blocks[0][y][i]; }
                 else if (d == 1) { mine = n->blocks[0][y][i];              theirs = s.blocks[CHUNK_SIZE - 1][y][i]; }
                 else if (d == 2) { mine = n->blocks[i][y][CHUNK_SIZE - 1]; theirs = s.blocks[i][y][0]; }
                 else             { mine = n->blocks[i][y][0];              theirs = s.blocks[i][y][CHUNK_SIZE - 1]; }
-                if ((blockOccludes(mine) || blockIsLiquid(mine)) && !blockOccludes(theirs)) { n->dirty[y / MESH_BAND_HEIGHT] = true; }
+                if ((blockOccludes(mine) || blockIsLiquid(mine)) && !blockOccludes(theirs)) {
+                    n->dirty[band] = true;
+                    y = (band + 1) * MESH_BAND_HEIGHT - 1;
+                    break;
+                }
             }
         }
     }
@@ -214,8 +245,6 @@ void updateMembership(int pcx, int pcz) {
     }
 }
 
-// Remonta UMA faixa, priorizando o chunk mais perto do jogador e a faixa mais
-// perto da altura dele. Retorna false se não havia nada para remontar.
 // Debaixo da terra, as paredes de caverna passam a fazer parte da malha.
 bool s_underground = false;
 int s_outsideFrames = 0;
@@ -244,7 +273,8 @@ const int SIDES[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
 Slot* s_lastLit = nullptr;
 int s_publish = -1;                 // próximo byte a copiar; -1 = ainda calculando
 bool s_publishFirst;
-uint32_t s_edge[4], s_changed;      // um bit por faixa
+uint32_t s_edge[4], s_changed;
+int s_channel = 0;      // um bit por faixa
 
 // Escolhe o próximo chunk: primeiro os sem luz, depois o mais perto. O último
 // calculado só repete se não houver outro (água correndo não monopoliza).
@@ -261,18 +291,25 @@ Slot* pickLight(int pcx, int pcz) {
     return best;
 }
 
+// Prepara um canal (0 = céu, 1 = blocos) do chunk em s_lightSlot.
+void beginChannel(int channel) {
+    const Slot& s = *s_lightSlot;
+    const uint8_t* sides[4];
+    for (int d = 0; d < 4; d++) {
+        Slot* n = findReady(s.cx + SIDES[d][0], s.cz + SIDES[d][1]);
+        sides[d] = n && n->light ? n->light + channel * LIGHT_BYTES : nullptr;
+    }
+    lightBegin(s.blocks, sides, channel == 0);
+    s_channel = channel;
+    s_publish = -1;
+}
+
 bool startLight(int pcx, int pcz) {
     Slot* s = pickLight(pcx, pcz);
     if (!s) return false;
     s->lightDirty = false;          // mudanças durante o cálculo pedem outro
-    const uint8_t* sides[4];
-    for (int d = 0; d < 4; d++) {
-        Slot* n = findReady(s->cx + SIDES[d][0], s->cz + SIDES[d][1]);
-        sides[d] = n ? n->light : nullptr;
-    }
-    lightBegin(s->blocks, sides);
     s_lightSlot = s;
-    s_publish = -1;
+    beginChannel(0);
     return true;
 }
 
@@ -281,20 +318,28 @@ void lightJobStep() {
     Slot& s = *s_lightSlot;
     if (s_publish < 0) {
         if (!lightStep()) return;
-        s_publishFirst = !s.light;
-        if (s_publishFirst) s.light = new (std::nothrow) uint8_t[LIGHT_BYTES];
-        if (!s.light) { s.noLight = true; s_lastLit = &s; s_lightSlot = nullptr; return; }
-        s_changed = 0;
-        for (int d = 0; d < 4; d++) s_edge[d] = s_publishFirst ? 0xffffffffu : 0;
+        if (s_channel == 0) {
+            s_publishFirst = !s.light;
+            if (s_publishFirst) s.light = new (std::nothrow) uint8_t[LIGHT_TOTAL]();
+            if (!s.light) { s.noLight = true; s_lastLit = &s; s_lightSlot = nullptr; return; }
+            s_changed = 0;
+            for (int d = 0; d < 4; d++) s_edge[d] = s_publishFirst ? 0xffffffffu : 0;
+        }
         s_publish = 0;
         return;
     }
+
+    uint8_t* light = s.light + s_channel * LIGHT_BYTES;
     const uint8_t* work = lightResult();
-    for (int n = 0; n < 256 && s_publish < LIGHT_BYTES; n++, s_publish++) {
-        const int i = s_publish;
-        const uint8_t value = (uint8_t)(work[2 * i] | (work[2 * i + 1] << 4));
-        if (!s_publishFirst && value == s.light[i]) continue;
-        if (!s_publishFirst) {
+    const int end = (s_publish + 256 < LIGHT_BYTES) ? (s_publish + 256) : LIGHT_BYTES;
+    if (s_publishFirst) {
+        const uint8_t* src = work + (s_publish << 1);
+        for (int i = s_publish; i < end; i++, src += 2)
+            light[i] = (uint8_t)(src[0] | (src[1] << 4));
+    } else {
+        for (int i = s_publish; i < end; i++) {
+            const uint8_t value = (uint8_t)(work[2 * i] | (work[2 * i + 1] << 4));
+            if (value == light[i]) continue;
             const int x = i >> 10, y = (i >> 3) & 127, z = (i & 7) * 2;
             const uint32_t bit = 1u << (y / MESH_BAND_HEIGHT);
             s_changed |= bit;
@@ -302,12 +347,14 @@ void lightJobStep() {
             if ((y % MESH_BAND_HEIGHT) == MESH_BAND_HEIGHT - 1) s_changed |= bit << 1;
             if (x == 0) s_edge[0] |= bit;
             if (x == 15) s_edge[1] |= bit;
-            if (z == 0 && (value & 15) != (s.light[i] & 15)) s_edge[2] |= bit;
-            if (z == 14 && (value >> 4) != (s.light[i] >> 4)) s_edge[3] |= bit;
+            if (z == 0 && (value & 15) != (light[i] & 15)) s_edge[2] |= bit;
+            if (z == 14 && (value >> 4) != (light[i] >> 4)) s_edge[3] |= bit;
+            light[i] = value;
         }
-        s.light[i] = value;
     }
+    s_publish = end;
     if (s_publish < LIGHT_BYTES) return;
+    if (s_channel == 0) { beginChannel(1); return; }
 
     for (int b = 0; b < MESH_BAND_COUNT; b++)
         if (s_publishFirst || (s_changed & (1u << b))) s.dirty[b] = true;
@@ -318,7 +365,7 @@ void lightJobStep() {
         if (!n || !n->meshed) continue;
         for (int b = 0; b < MESH_BAND_COUNT; b++)
             if (s_edge[d] & (1u << b)) n->dirty[b] = true;
-        if (n->light || n == s_lightSlot) n->lightDirty = true;
+        if (n->light) n->lightDirty = true;
     }
     s_lastLit = &s;
     s_lightSlot = nullptr;
@@ -343,29 +390,29 @@ bool rebuildOneBand(int pcx, int pcz, int playerY) {
                        !bandWanted(s_meshBand, playerY)))
         s_meshSlot = nullptr;
     if (!s_meshSlot) {
-    Slot* best = nullptr;
-    int bestDist = 0x7fffffff;
-    for (int i = 0; i < SLOT_COUNT; i++) {
-        Slot& s = s_slots[i];
-        if (s.state != SLOT_READY || !s.meshed) continue;
+        Slot* best = nullptr;
+        int bestDist = 0x7fffffff;
+        for (int i = 0; i < SLOT_COUNT; i++) {
+            Slot& s = s_slots[i];
+            if (s.state != SLOT_READY || !s.meshed) continue;
 
-        if (!s.light && !s.noLight) continue;       // ainda sem a primeira luz
-        bool any = false;
-        for (int b = 0; b < MESH_BAND_COUNT; b++) any = any || (s.dirty[b] && bandWanted(b, playerY));
-        if (!any) continue;
+            if (!s.light && !s.noLight) continue;       // ainda sem a primeira luz
+            bool any = false;
+            for (int b = 0; b < MESH_BAND_COUNT; b++) any = any || (s.dirty[b] && bandWanted(b, playerY));
+            if (!any) continue;
 
-        int dx = s.cx - pcx, dz = s.cz - pcz;
-        int dist = dx * dx + dz * dz;
-        if (dist < bestDist) { bestDist = dist; best = &s; }
-    }
-    if (!best) return false;
+            int dx = s.cx - pcx, dz = s.cz - pcz;
+            int dist = dx * dx + dz * dz;
+            if (dist < bestDist) { bestDist = dist; best = &s; }
+        }
+        if (!best) return false;
 
-    int band = -1, bandDist = 0x7fffffff;
-    for (int b = 0; b < MESH_BAND_COUNT; b++) {
-        if (!best->dirty[b] || !bandWanted(b, playerY)) continue;
-        int d = absInt(b * MESH_BAND_HEIGHT + MESH_BAND_HEIGHT / 2 - playerY);
-        if (d < bandDist) { bandDist = d; band = b; }
-    }
+        int band = -1, bandDist = 0x7fffffff;
+        for (int b = 0; b < MESH_BAND_COUNT; b++) {
+            if (!best->dirty[b] || !bandWanted(b, playerY)) continue;
+            int d = absInt(b * MESH_BAND_HEIGHT + MESH_BAND_HEIGHT / 2 - playerY);
+            if (d < bandDist) { bandDist = d; band = b; }
+        }
 
         s_meshSlot = best;
         s_meshBand = band;
@@ -503,17 +550,32 @@ void worldInit(uint64_t seed, bool serverChunks) {
     }
     s_editCount = 0;
     s_editNext = 0;
+    memset(s_bucketHead, 0xFF, sizeof(s_bucketHead));
     s_jobActive = false;
     s_jobSlot = nullptr;
     s_jobServerWaiting = false;
     s_underground = false;
     s_serverChunks = serverChunks;
-    chunkGenInit(seed);
-    biomeInit(seed);
+    chunkGenInit(seed);   // já chama noiseInit(), initSinLut() e biomeInit(seed)
 }
 
 bool worldConnectionLost() {
     return s_serverChunks && !multiplayerTransportOpen();
+}
+
+void worldSetSkyDarkness(int darkness) {
+    if (darkness == g_skyDarkness) return;
+    g_skyDarkness = darkness;
+    // As cores estão nas listas: remonta tudo, uma faixa por vez.
+    for (int i = 0; i < SLOT_COUNT; i++)
+        if (s_slots[i].state == SLOT_READY && s_slots[i].meshed) markAllDirty(s_slots[i]);
+}
+
+int worldLight(int x, int y, int z) {
+    if (y >= CHUNK_HEIGHT) return 15 - g_skyDarkness;
+    const Slot* s = findReady(x >> 4, z >> 4);
+    if (!s || !s->light || y < 0) return -1;
+    return lightGet(s->light, x & 15, y, z & 15);
 }
 
 bool worldPreload(int cx, int cz, int playerY, void (*progress)(int done, int total)) {
@@ -573,16 +635,20 @@ void worldUpdate(float playerX, float playerY, float playerZ) {
     // Um pedido já enviado ao servidor não é cancelado: os dados ainda vão chegar.
     if (s_jobActive && !s_jobServerWaiting && !inWindow(s_jobSlot->cx - pcx, s_jobSlot->cz - pcz)) abortJob();
 
-    // Malha primeiro: é o que o jogador vê (e o que ele acabou de editar).
-    lightWork(pcx, pcz, (BUS_CLOCK / 1000) * WORLD_LIGHT_MS);
+    // Malha primeiro, mas sem paralisar a geração quando luz+malha gastaram pouco do frame.
+    const uint32_t msTicks = (uint32_t)(BUS_CLOCK / 1000);
+    const uint32_t updateStart = profNow();
+    lightWork(pcx, pcz, msTicks * WORLD_LIGHT_MS);
     const uint32_t meshStart = profNow();
     bool built = false;
     while (rebuildOneBand(pcx, pcz, (int)playerY)) {
         built = true;
-        if (profNow() - meshStart >= (BUS_CLOCK / 1000) * WORLD_MESH_MS) break;
+        if (profNow() - meshStart >= msTicks * WORLD_MESH_MS) break;
     }
     profAdd(PROF_MESH, meshStart);
-    if (built) return;
+
+    const uint32_t spent = profNow() - updateStart;
+    if (built && spent >= msTicks * 6) return;
 
     int tcx = 0, tcz = 0;
     if (!s_jobActive) {
@@ -593,9 +659,12 @@ void worldUpdate(float playerX, float playerY, float playerZ) {
     if (!s_jobActive || s_jobServerWaiting) return;
 
     int jdist = cheb(s_jobSlot->cx - pcx, s_jobSlot->cz - pcz);
-    // Os passos têm custos diferentes, então o limite por frame é de tempo, não de quantidade.
-    const uint32_t budget = (uint32_t)(BUS_CLOCK / 1000) *
-                            ((jdist <= 1) ? WORLD_GEN_MS_URGENT : WORLD_GEN_MS_NORMAL);
+    uint32_t budget = msTicks * ((jdist <= 1) ? WORLD_GEN_MS_URGENT : WORLD_GEN_MS_NORMAL);
+    if (built) {
+        const uint32_t room = (msTicks * 6 > spent) ? (msTicks * 6 - spent) : 0;
+        if (room < budget) budget = room;
+        if (budget == 0) return;
+    }
     const uint32_t genStart = profNow();
     do {
         const int stage = chunkGenStage();
@@ -626,9 +695,7 @@ bool worldIsSolid(int x, int y, int z) {
     Slot* s = findReady(chunkOf(x), chunkOf(z));
     if (!s) return true;
 
-    uint8_t block = s->blocks[localOf(x)][y][localOf(z)];
-
-    return !blockIsPassable(block);
+    return !blockIsPassable(s->blocks[localOf(x)][y][localOf(z)]);
 }
 
 bool worldSetBlock(int x, int y, int z, uint8_t block, bool allowUnloaded) {
@@ -648,12 +715,21 @@ bool worldSetBlock(int x, int y, int z, uint8_t block, bool allowUnloaded) {
     recordEdit(x, y, z, block);
 
     if (!s_serverChunks) {
-        static const int near[7][3] = { {0,0,0}, {-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1} };
-        for (int i = 0; i < 7; i++) {
-            const int ax = x + near[i][0], ay = y + near[i][1], az = z + near[i][2];
-            const uint8_t b = worldGetBlock(ax, ay, az);
-            if (blockIsWater(b)) scheduleLiquid(s_waterQueue, ax, ay, az);
-            else if (blockIsLava(b)) scheduleLiquid(s_lavaQueue, ax, ay, az);
+        static const int8_t near[7][3] = { {0,0,0}, {-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1} };
+        if (lx > 0 && lx < CHUNK_SIZE - 1 && lz > 0 && lz < CHUNK_SIZE - 1 &&
+            y > 0 && y < CHUNK_HEIGHT - 1) {
+            for (int i = 0; i < 7; i++) {
+                const uint8_t b = s->blocks[lx + near[i][0]][y + near[i][1]][lz + near[i][2]];
+                if (blockIsWater(b)) scheduleLiquid(s_waterQueue, x + near[i][0], y + near[i][1], z + near[i][2]);
+                else if (blockIsLava(b)) scheduleLiquid(s_lavaQueue, x + near[i][0], y + near[i][1], z + near[i][2]);
+            }
+        } else {
+            for (int i = 0; i < 7; i++) {
+                const int ax = x + near[i][0], ay = y + near[i][1], az = z + near[i][2];
+                const uint8_t b = worldGetBlock(ax, ay, az);
+                if (blockIsWater(b)) scheduleLiquid(s_waterQueue, ax, ay, az);
+                else if (blockIsLava(b)) scheduleLiquid(s_lavaQueue, ax, ay, az);
+            }
         }
     }
 
@@ -706,7 +782,7 @@ static void runLiquidQueue(LiquidQueue& q, uint32_t now, uint32_t start) {
     while (q.count && profNow() - start < (BUS_CLOCK / 1000) * WORLD_LIQUID_MS) {
         const LiquidCell c = q.cells[q.head];
         if ((int32_t)(now - c.due) < 0) break;
-        q.head = (q.head + 1) % LIQUID_QUEUE;
+        q.head = (q.head + 1) & (LIQUID_QUEUE - 1);
         q.count--;
         waterTick(c.x, c.y, c.z, waterGet, waterSet);
     }
@@ -736,10 +812,6 @@ bool worldGenerating() {
 // ---------------------------------------------------------------------------
 // Desenho
 // ---------------------------------------------------------------------------
-
-namespace {
-
-} // namespace
 
 void worldRender(float playerX, float playerY, float playerZ, float camRotX, float camRotY) {
     const float radX = camRotX * (3.14159265f / 180.0f);

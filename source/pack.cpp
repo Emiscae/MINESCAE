@@ -275,6 +275,12 @@ bool storeSkin(const Image& img, uint8_t* out) {
 
 const char* packStatus() { return s_status; }
 
+void packLoadTerrain(uint16_t* atlas) {
+    if (!s_card) return;
+    Image img;
+    if (loadImage("terrain.png", img)) loadTerrain(img, atlas);
+}
+
 void packScan() {
     strcpy(s_packs.name[0], "Default");
     strcpy(s_skins.name[0], "Default");
@@ -285,9 +291,6 @@ void packScan() {
         snprintf(s_status, sizeof(s_status), "Pack: built-in (no SD)");
         return;
     }
-    mkdir(PACK_ROOT, 0777);
-    mkdir(PACK_ROOT "/skins", 0777);
-    mkdir(PACK_ROOT "/packs", 0777);
     if (FILE* f = fopen(PACK_ROOT "/pack.zip", "rb")) {
         fclose(f);
         add(s_packs, PACK_ROOT "/pack.zip", "pack");
@@ -321,7 +324,7 @@ void packSave() {
     }
 }
 
-void packLoad(uint16_t* atlas, uint8_t* hud, uint8_t* skin) {
+void packLoad(uint16_t* atlas, uint8_t* hud, uint8_t* skin, uint8_t* mobs, uint16_t* items) {
     if (!s_card) return;
     bool terrain = false, gui = false, font = false;
     {
@@ -354,6 +357,28 @@ void packLoad(uint16_t* atlas, uint8_t* hud, uint8_t* skin) {
         }
     }
 
+    static const char* const MOB_FILES[6] = {"mob/pig.png", "mob/cow.png", "mob/sheep.png",
+                                             "mob/sheep_fur.png", "mob/chicken.png",
+                                             "mob/zombie.png"};
+    for (int i = 0; i < 6; i++) {
+        Image img;
+        if (!loadImage(MOB_FILES[i], img)) continue;
+        uint16_t* out = (uint16_t*)(mobs + i * PACK_SKIN_BYTES);
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 64; x++) *out++ = sample(img, x, y, 64, img.h == img.w ? 64 : 32);
+        uint16_t* skin = (uint16_t*)(mobs + i * PACK_SKIN_BYTES);
+        bool hatOpaque = i == 5;                  // zumbi: chapéu opaco cobriria o rosto
+        for (int y = 0; y < 16 && hatOpaque; y++)
+            for (int x = 32; x < 64; x++) if (!(skin[y * 64 + x] & 0x8000)) { hatOpaque = false; break; }
+        if (hatOpaque)
+            for (int y = 0; y < 16; y++) memset(skin + y * 64 + 32, 0, 32 * 2);
+    }
+    {
+        Image img;
+        if (items && loadImage("gui/items.png", img))
+            for (int y = 0; y < 256; y++)
+                for (int x = 0; x < 256; x++) items[y * 256 + x] = sample(img, x, y, 256, 256);
+    }
     // Skin: a escolhida; em "Default", a do pacote, se houver.
     {
         Image img;

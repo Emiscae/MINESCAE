@@ -4,6 +4,7 @@
 #include "terrain.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace terrain {
 uint64_t worldSeed = 0;
@@ -20,6 +21,14 @@ const double NOISE_SCALE = 684.412;
 NoiseTable s_low[16], s_high[16], s_selector[8];
 NoiseTable s_beach[4], s_depthSurface[4];
 NoiseTable s_scale[10], s_depth[16];
+
+// LUT de seno com 1024 passos (evita sinf() em software em cada passo das cavernas).
+float s_sinLut[1024];
+
+void initSinLut() {
+    for (int i = 0; i < 1024; i++)
+        s_sinLut[i] = sinf(i * (6.2831853f / 1024.0f));
+}
 
 // ---------------------------------------------------------------------------
 // Colunas de densidade (grade 5x5x17 por chunk), com cache
@@ -42,7 +51,8 @@ inline int columnSlot(int cx, int cz, int i, int k) {
 
 void computeColumn(Column& c) {
     // O clima é lido em um ponto da própria célula (blocos 1, 4, 7, 10 e 13 do chunk).
-    const Climate climate = biomeClimate(c.cx * 16 + c.i * 3 + 1, c.cz * 16 + c.k * 3 + 1);
+    int32_t temp16, hum16;
+    biomeClimateCachedQ16(c.cx * 16 + c.i * 3 + 1, c.cz * 16 + c.k * 3 + 1, temp16, hum16);
     const int gx = c.cx * 4 + c.i;
     const int gz = c.cz * 4 + c.k;
 
@@ -50,65 +60,81 @@ void computeColumn(Column& c) {
     perlinOctaves2D(s_scale, 10, &scaleValue, gx, gz, 1, 1, 1.121, 1.121);
     perlinOctaves2D(s_depth, 16, &depthValue, gx, gz, 1, 1, 200.0, 200.0);
 
-    // Colunas secas têm relevo mais "achatável"; úmidas e quentes, mais acidentado.
-    double dry = 1.0 - climate.humidity * climate.temperature;
-    dry *= dry;
-    dry *= dry;
-    const double wetness = 1.0 - dry;
+    // Colunas secas têm relevo mais "achatável"; úmidas e quentes, mais acidentado (Q16).
+    int32_t dry16 = 65536 - (int32_t)(((int64_t)hum16 * temp16) >> 16);
+    dry16 = (int32_t)(((int64_t)dry16 * dry16) >> 16);
+    dry16 = (int32_t)(((int64_t)dry16 * dry16) >> 16);
+    const int32_t wet16 = 65536 - dry16;
 
-    double scale = ((double)scaleValue / NOISE_ONE + 256.0) / 512.0 * wetness;
-    if (scale > 1.0) scale = 1.0;
+    // ((scaleValue / NOISE_ONE + 256) / 512) em Q16 = (scaleValue + 256*NOISE_ONE) >> 17.
+    int32_t scale16 = (int32_t)((((scaleValue + (256LL << 24)) >> 17) * wet16) >> 16);
+    if (scale16 > 65536) scale16 = 65536;
+    if (scale16 < 0) scale16 = 0;
 
-    double depth = (double)depthValue / NOISE_ONE / 8000.0;
-    if (depth < 0.0) depth = -depth * 0.3;
-    depth = depth * 3.0 - 2.0;
-    if (depth < 0.0) {
-        depth /= 2.0;
-        if (depth < -1.0) depth = -1.0;
-        depth /= 1.4;
-        depth /= 2.0;
-        scale = 0.0;
+    // depth = (depthValue / NOISE_ONE) / 8000.0 em Q16  (2^32 / 8000 = 536871).
+    int32_t depth16 = (int32_t)((depthValue * 536871LL) >> 40);
+    if (depth16 < 0) depth16 = (int32_t)(((int64_t)(-depth16) * 19661) >> 16);   // * 0.3
+    depth16 = depth16 * 3 - (2 << 16);
+    if (depth16 < 0) {
+        depth16 >>= 1;
+        if (depth16 < -65536) depth16 = -65536;
+        depth16 = (int32_t)(((int64_t)depth16 * 46811) >> 16);                    // / 1.4
+        depth16 >>= 1;
+        scale16 = 0;
     } else {
-        if (depth > 1.0) depth = 1.0;
-        depth /= 8.0;
+        if (depth16 > 65536) depth16 = 65536;
+        depth16 >>= 3;
     }
-    if (scale < 0.0) scale = 0.0;
-    scale += 0.5;
-    depth = depth * 17.0 / 16.0;
-    const double middle = 17.0 / 2.0 + depth * 4.0;
+    scale16 += 32768;                                                             // + 0.5
+    depth16 = (depth16 * 17) >> 4;
+    const int32_t middle16 = (17 << 15) + (depth16 << 2);
+    // Única divisão por coluna em vez de 17 divisões em double.
+    const int32_t invScale16 = (int32_t)((12LL << 32) / scale16);
 
-    int64_t low[17], high[17], selector[17];
-    perlinOctaves3D(s_selector, 8, selector, gx, 0.0, gz, 1, 17, 1,
+    int64_t low[16], high[16], selector[16];
+    perlinOctaves3D(s_selector, 8, selector, gx, 0.0, gz, 1, 16, 1,
                     NOISE_SCALE / 80.0, NOISE_SCALE / 160.0, NOISE_SCALE / 80.0);
-    // O seletor costuma estar fora de 0..1: aí um dos dois ruídos nem precisa ser calculado.
+
+    // y = 16 sempre fecha em -10.0, então só precisamos de 0..15.
     bool needLow = false, needHigh = false;
-    for (int y = 0; y < 17; y++) {
+    for (int y = 0; y < 16; y++) {
         low[y] = high[y] = 0;
-        if (selector[y] < 10 * (int64_t)NOISE_ONE) needLow = true;
-        if (selector[y] > -10 * (int64_t)NOISE_ONE) needHigh = true;
+        if (selector[y] < 10LL * NOISE_ONE) needLow = true;
+        if (selector[y] > -10LL * NOISE_ONE) needHigh = true;
     }
     // As oitavas 0..3 somam no máximo ~0,03 de densidade: ficam de fora.
     if (needLow)
-        perlinOctaves3D(s_low, 16, low, gx, 0.0, gz, 1, 17, 1, NOISE_SCALE, NOISE_SCALE, NOISE_SCALE, 4);
+        perlinOctaves3D(s_low, 16, low, gx, 0.0, gz, 1, 16, 1, NOISE_SCALE, NOISE_SCALE, NOISE_SCALE, 4);
     if (needHigh)
-        perlinOctaves3D(s_high, 16, high, gx, 0.0, gz, 1, 17, 1, NOISE_SCALE, NOISE_SCALE, NOISE_SCALE, 4);
+        perlinOctaves3D(s_high, 16, high, gx, 0.0, gz, 1, 16, 1, NOISE_SCALE, NOISE_SCALE, NOISE_SCALE, 4);
 
-    for (int y = 0; y < 17; y++) {
-        double falloff = ((double)y - middle) * 12.0 / scale;
-        if (falloff < 0.0) falloff *= 4.0;
+    static const int32_t topT[2] = { 21845, 43691 };   // 1/3 e 2/3 em Q16 (y = 14 e 15)
+    for (int y = 0; y < 16; y++) {
+        int32_t falloff16 = (int32_t)(((int64_t)((y << 16) - middle16) * invScale16) >> 16);
+        if (falloff16 < 0) falloff16 <<= 2;
 
-        const double a = (double)low[y] * (1.0 / (512.0 * NOISE_ONE));
-        const double b = (double)high[y] * (1.0 / (512.0 * NOISE_ONE));
-        const double mix = ((double)selector[y] * (1.0 / (10.0 * NOISE_ONE)) + 1.0) / 2.0;
+        const int32_t a16 = (int32_t)(low[y] >> 17);   // / 512 e Q24 -> Q16
+        const int32_t b16 = (int32_t)(high[y] >> 17);
+        const int64_t sel = selector[y];
 
-        double density = mix < 0.0 ? a : (mix > 1.0 ? b : a + (b - a) * mix);
-        density -= falloff;
-        if (y > 13) {                                   // fecha o topo do mundo
-            const double t = (double)((float)(y - 13) / 3.0f);
-            density = density * (1.0 - t) - 10.0 * t;
+        int32_t density16;
+        if (sel <= -10LL * NOISE_ONE) {
+            density16 = a16;
+        } else if (sel >= 10LL * NOISE_ONE) {
+            density16 = b16;
+        } else {
+            // (sel / (10 * NOISE_ONE) + 1) / 2 em Q16  (2^32 / 5120 = 838861).
+            const int32_t mix16 = (int32_t)(((sel + 10LL * NOISE_ONE) * 838861LL) >> 32);
+            density16 = a16 + (int32_t)(((int64_t)(b16 - a16) * mix16) >> 16);
         }
-        c.d[y] = (int32_t)(density * 65536.0);
+        density16 -= falloff16;
+        if (y > 13) {
+            const int32_t t16 = topT[y - 14];
+            density16 = (int32_t)(((int64_t)density16 * (65536 - t16)) >> 16) - 10 * t16;
+        }
+        c.d[y] = density16;
     }
+    c.d[16] = -(10 << 16);
 }
 
 const Column& column(int cx, int cz, int i, int k, bool* computed = nullptr) {
@@ -169,24 +195,74 @@ void fillCell(Job& j, int cx, int cz, int cy) {
     const int32_t* c11 = j.density[cx + 1][cz + 1];
 
     int32_t v00 = c00[cy], v01 = c01[cy], v10 = c10[cy], v11 = c11[cy];
-    const int32_t s00 = (c00[cy + 1] - v00) / 8, s01 = (c01[cy + 1] - v01) / 8;
-    const int32_t s10 = (c10[cy + 1] - v10) / 8, s11 = (c11[cy + 1] - v11) / 8;
+    const int32_t t00 = c00[cy + 1], t01 = c01[cy + 1], t10 = c10[cy + 1], t11 = c11[cy + 1];
+    const int bx0 = cx * 4, bz0 = cz * 4, by0 = cy * 8;
+
+    // Atalho: se os 8 cantos têm o mesmo sinal, preenche direto sem interpolar.
+    int32_t minD = v00, maxD = v00;
+    const int32_t others[7] = { v01, v10, v11, t00, t01, t10, t11 };
+    for (int i = 0; i < 7; i++) {
+        if (others[i] < minD) minD = others[i];
+        if (others[i] > maxD) maxD = others[i];
+    }
+    if (minD > 0) {
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 4; x++)
+                memset(&j.blocks[bx0 + x][by0 + y][bz0], STONE, 4);
+        return;
+    }
+    if (maxD <= 0) {
+        if (by0 >= SEA_LEVEL) {
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 4; x++)
+                    memset(&j.blocks[bx0 + x][by0 + y][bz0], AIR, 4);
+            return;
+        }
+        if (by0 + 7 < SEA_LEVEL - 1) {
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 4; x++)
+                    memset(&j.blocks[bx0 + x][by0 + y][bz0], WATER, 4);
+            return;
+        }
+        for (int y = 0; y < 8; y++) {
+            const int by = by0 + y;
+            for (int x = 0; x < 4; x++) {
+                const int bx = bx0 + x;
+                if (by == SEA_LEVEL - 1) {
+                    for (int z = 0; z < 4; z++) {
+                        const int bz = bz0 + z;
+                        j.blocks[bx][by][bz] = j.cold[(bx << 4) | bz] ? ICE : WATER;
+                    }
+                } else {
+                    memset(&j.blocks[bx][by][bz0], WATER, 4);
+                }
+            }
+        }
+        return;
+    }
+
+    const int32_t s00 = (t00 - v00) >> 3, s01 = (t01 - v01) >> 3;
+    const int32_t s10 = (t10 - v10) >> 3, s11 = (t11 - v11) >> 3;
 
     for (int y = 0; y < 8; y++) {
-        const int by = cy * 8 + y;
+        const int by = by0 + y;
+        const bool belowSea = by < SEA_LEVEL;
+        const bool iceBand = by == SEA_LEVEL - 1;
         int32_t a = v00, b = v01;
-        const int32_t da = (v10 - v00) / 4, db = (v11 - v01) / 4;
+        const int32_t da = (v10 - v00) >> 2, db = (v11 - v01) >> 2;
         for (int x = 0; x < 4; x++) {
-            const int bx = cx * 4 + x;
+            const int bx = bx0 + x;
             int32_t value = a;
-            const int32_t dz = (b - a) / 4;
-            for (int z = 0; z < 4; z++) {
-                const int bz = cz * 4 + z;
-                uint8_t block = AIR;
-                if (by < SEA_LEVEL) block = (by >= SEA_LEVEL - 1 && j.cold[bx * 16 + bz]) ? ICE : WATER;
-                if (value > 0) block = STONE;
-                j.blocks[bx][by][bz] = block;
-                value += dz;
+            const int32_t dz = (b - a) >> 2;
+            uint8_t* dst = &j.blocks[bx][by][bz0];
+            if (!belowSea) {
+                for (int z = 0; z < 4; z++, value += dz) dst[z] = value > 0 ? STONE : AIR;
+            } else if (!iceBand) {
+                for (int z = 0; z < 4; z++, value += dz) dst[z] = value > 0 ? STONE : WATER;
+            } else {
+                const uint8_t* coldRow = &j.cold[(bx << 4) | bz0];
+                for (int z = 0; z < 4; z++, value += dz)
+                    dst[z] = value > 0 ? STONE : (coldRow[z] ? ICE : WATER);
             }
             a += da;
             b += db;
@@ -200,11 +276,14 @@ void fillCell(Job& j, int cx, int cz, int cy) {
 // ---------------------------------------------------------------------------
 
 void surfaceColumn(Job& j, int x, int z) {
-    const int n = x * 16 + z;
+    const int n = (x << 4) | z;
     const bool desert = j.biome[n] == BIOME_DESERT;
-    const bool sandy = (double)j.sand[n] / NOISE_ONE + j.rand.nextDouble() * 0.2 > 0.0;
-    const bool gravelly = (double)j.gravel[n] / NOISE_ONE + j.rand.nextDouble() * 0.2 > 3.0;
-    const int depth = (int)((double)j.stone[n] / NOISE_ONE / 3.0 + 3.0 + j.rand.nextDouble() * 0.25);
+    // 0.2 em Q24 = 3355443; 1/3 em Q32 = 1431655766.
+    const bool sandy = j.sand[n] + (((int64_t)j.rand.nextQ24() * 3355443) >> 24) > 0;
+    const bool gravelly = j.gravel[n] + (((int64_t)j.rand.nextQ24() * 3355443) >> 24) > 3LL * NOISE_ONE;
+    int depth = (int)((((j.stone[n] * 1431655766LL) >> 32) + 3LL * NOISE_ONE +
+                       (j.rand.nextQ24() >> 2)) >> 24);
+    if (depth < 0) depth = 0;
 
     const uint8_t biomeTop = desert ? SAND : GRASS;
     const uint8_t biomeFiller = desert ? SAND : DIRT;
@@ -293,7 +372,6 @@ void probeCarve(double px, double py, double pz, double radiusH, double radiusV)
                 if (flat >= 1.0f) continue;
                 for (int n = 0; n < 6; n++) {
                     const int y = room.y - 1 + n;
-                    // O bloco removido fica um acima do testado; abaixo de 11 vira lava.
                     const float dy = (float)(y - 1 + 0.5 - py) * invV;
                     if (y < 11 || y > 120 || dy <= -0.7f || flat + dy * dy >= 1.0f) continue;
                     const int cx = (bx0 + i) >> 4, cz = (bz0 + k) >> 4;
@@ -332,21 +410,27 @@ void carve(Job& j, double px, double py, double pz, double radiusH, double radiu
         }
     }
 
-    const float invH = (float)(1.0 / radiusH), invV = (float)(1.0 / radiusV);
-    const float ox = (float)(j.chunkX * 16 + 0.5 - px);
-    const float oy = (float)(0.5 - py);
-    const float oz = (float)(j.chunkZ * 16 + 0.5 - pz);
+    // Ponto fixo Q12 (1.0 = 4096; raio² < 1.0 em Q24 = 16777216) com passo inteiro.
+    const double invHd = 4096.0 / radiusH;
+    const double invVd = 4096.0 / radiusV;
+    const int32_t ddx = (int32_t)invHd;
+    const int32_t ddy = (int32_t)invVd;
+    const int32_t dzStart = (int32_t)((z0 + j.chunkZ * 16 + 0.5 - pz) * invHd);
+    const int32_t dyStart = (int32_t)((y1 - 1 + 0.5 - py) * invVd);
+    int32_t dx = (int32_t)((x0 + j.chunkX * 16 + 0.5 - px) * invHd);
 
-    for (int x = x0; x < x1; x++) {
-        const float dx = (x + ox) * invH;
-        for (int z = z0; z < z1; z++) {
-            const float dz = (z + oz) * invH;
-            const float flat = dx * dx + dz * dz;
-            if (flat >= 1.0f) continue;
+    for (int x = x0; x < x1; x++, dx += ddx) {
+        const int32_t dx2 = dx * dx;
+        if (dx2 >= 16777216) continue;
+        int32_t dz = dzStart;
+        for (int z = z0; z < z1; z++, dz += ddx) {
+            const int32_t flat = dx2 + dz * dz;
+            if (flat >= 16777216) continue;
+            const int32_t maxDy2 = 16777216 - flat;
             bool sawGrass = false;
-            for (int y = y1 - 1; y >= y0; y--) {
-                const float dy = (y + oy) * invV;
-                if (dy <= -0.7f || flat + dy * dy >= 1.0f) continue;
+            int32_t dy = dyStart;
+            for (int y = y1 - 1; y >= y0; y--, dy -= ddy) {
+                if (dy <= -2867 || dy * dy >= maxDy2) continue;   // -0.7 em Q12 = -2867
                 // Como no original, o bloco removido fica um acima do testado.
                 uint8_t* block = &j.blocks[x][y + 1][z];
                 if (*block == GRASS) sawGrass = true;
@@ -455,7 +539,7 @@ bool caveStep(Job& j) {
         j.caveIndex++;
         return false;
     }
-    for (int scanned = 0; scanned < 8 && j.source < 17 * 17; scanned++) {
+    for (int scanned = 0; scanned < 24 && j.source < 17 * 17; scanned++) {
         const int sx = j.chunkX - 8 + j.source / 17, sz = j.chunkZ - 8 + j.source % 17;
         j.source++;
         const uint64_t mixed = (uint64_t)(int64_t)sx * (uint64_t)j.mulX +
@@ -483,13 +567,11 @@ bool caveStep(Job& j) {
 namespace terrain {
 
 float mcSin(float v) {
-    const int i = (int)(v * 10430.378f) & 65535;
-    return sinf(i * (6.2831853f / 65536.0f));
+    return s_sinLut[(int)(v * 162.97466f) & 1023];
 }
 
 float mcCos(float v) {
-    const int i = (int)(v * 10430.378f + 16384.0f) & 65535;
-    return sinf(i * (6.2831853f / 65536.0f));
+    return s_sinLut[((int)(v * 162.97466f) + 256) & 1023];
 }
 
 void caveProbeBegin(DungeonRoom* rooms, int count) {
@@ -575,6 +657,8 @@ void initNoise(NoiseTable (&t)[N], JavaRandom& rand) {
 
 void chunkGenInit(uint64_t seed) {
     worldSeed = seed;
+    noiseInit();
+    initSinLut();
     biomeInit(seed);
 
     // A ordem de criação precisa ser exatamente esta.
@@ -612,29 +696,32 @@ bool chunkGenStep() {
     Job& j = s_job;
 
     switch (j.phase) {
-        case PHASE_CLIMATE: {                         // 128 passos de 2 colunas
-            for (int n = j.index * 2; n < j.index * 2 + 2; n++) {
-                const int x = j.chunkX * 16 + n / 16, z = j.chunkZ * 16 + n % 16;
-                const Climate c = biomeClimate(x, z);
-                biomeRemember(x, z, c);
-                j.cold[n] = c.temperature < 0.5;
-                j.biome[n] = biomeFromClimate(c);
+        case PHASE_CLIMATE: {                         // 32 passos de 8 colunas
+            const int end = j.index + 8;
+            for (int n = j.index; n < end; n++) {
+                const int x = j.chunkX * 16 + (n >> 4), z = j.chunkZ * 16 + (n & 15);
+                int32_t t16, h16;
+                biomeClimateQ16(x, z, t16, h16);
+                biomeRememberQ16(x, z, t16, h16);
+                j.cold[n] = t16 < 32768;
+                j.biome[n] = biomeFromClimateQ16(t16, h16);
             }
-            if (++j.index >= 128) { j.phase = PHASE_COLUMNS; j.index = 0; }
+            j.index = end;
+            if (j.index >= 256) { j.phase = PHASE_COLUMNS; j.index = 0; }
             return false;
         }
 
         case PHASE_COLUMNS: {                         // 25 colunas
             const int i = j.index / 5, k = j.index % 5;
             const Column& c = column(j.chunkX, j.chunkZ, i, k);
-            for (int y = 0; y < 17; y++) j.density[i][k][y] = c.d[y];
+            memcpy(j.density[i][k], c.d, sizeof(c.d));
             if (++j.index >= 25) { j.phase = PHASE_FILL; j.index = 0; }
             return false;
         }
 
-        case PHASE_FILL: {                            // 128 passos de 2 células
-            for (int n = 0; n < 2; n++, j.index++)
-                fillCell(j, (j.index / 16) / 4, (j.index / 16) % 4, j.index % 16);
+        case PHASE_FILL: {                            // 64 passos de 4 células
+            for (int n = 0; n < 4; n++, j.index++)
+                fillCell(j, (j.index >> 6) & 3, (j.index >> 4) & 3, j.index & 15);
             if (j.index >= 256) { j.phase = PHASE_SURFACE_NOISE; j.index = 0; }
             return false;
         }
@@ -658,8 +745,8 @@ bool chunkGenStep() {
             return false;
         }
 
-        case PHASE_SURFACE: {                         // 64 passos de 4 colunas
-            for (int n = 0; n < 4; n++, j.index++) surfaceColumn(j, j.index / 16, j.index % 16);
+        case PHASE_SURFACE: {                         // 32 passos de 8 colunas
+            for (int n = 0; n < 8; n++, j.index++) surfaceColumn(j, j.index >> 4, j.index & 15);
             if (j.index >= 256) {
                 j.phase = PHASE_CAVES;
                 j.source = 0;

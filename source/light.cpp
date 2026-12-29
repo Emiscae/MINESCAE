@@ -1,29 +1,39 @@
 #include <string.h>
 #include "light.h"
 
-int blockEmission(uint8_t b) {
-    if (blockIsLava(b) || b == GLOWSTONE || b == JACK_O_LANTERN) return 15;
-    if (b == TORCH) return 14;
-    if (b == FURNACE_LIT) return 13;
-    if (b == REDSTONE_TORCH) return 7;
-    return 0;
-}
-
-int blockOpacity(uint8_t b) {
-    if (b == AIR || b == GLASS || b == CACTUS || blockIsPlant(b) || b == COBWEB || blockIsPartial(b)) return 0;
-    if (blockIsWater(b)) return 3;
-    if (blockIsLeaves(b)) return 1;
-    if (blockIsLava(b)) return 0;
-    return 15;
-}
-
 namespace {
+
+uint8_t s_opacity[256];
+uint8_t s_emission[256];
+bool s_tablesReady = false;
+
+void initLightTables() {
+    if (s_tablesReady) return;
+    for (int i = 0; i < 256; i++) {
+        const uint8_t b = (uint8_t)i;
+        // Emissão
+        if (blockIsLava(b) || b == GLOWSTONE || b == JACK_O_LANTERN) s_emission[i] = 15;
+        else if (b == TORCH) s_emission[i] = 14;
+        else if (b == FURNACE_LIT) s_emission[i] = 13;
+        else if (b == REDSTONE_TORCH) s_emission[i] = 7;
+        else s_emission[i] = 0;
+
+        // Opacidade
+        if (b == AIR || b == GLASS || b == CACTUS || blockIsPlant(b) ||
+            b == COBWEB || blockIsPartial(b) || blockIsLava(b))
+            s_opacity[i] = 0;
+        else if (blockIsWater(b)) s_opacity[i] = 3;
+        else if (blockIsLeaves(b)) s_opacity[i] = 1;
+        else s_opacity[i] = 15;
+    }
+    s_tablesReady = true;
+}
 
 // Fila circular de células (índice de 16 bits = x, y, z).
 const int QUEUE = 32768;
 uint16_t s_queue[QUEUE];
 int s_head, s_tail;
-uint8_t s_work[CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE];
+__attribute__((aligned(4))) uint8_t s_work[CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE];
 
 inline void push(int i) {
     const int next = (s_tail + 1) & (QUEUE - 1);
@@ -32,71 +42,127 @@ inline void push(int i) {
 
 enum Stage { TOP, COLUMNS, BORDERS, SPREAD, DONE };
 const uint8_t* s_cells;
+bool s_sky = true;
 Stage s_stage = DONE;
 int s_index, s_top;
+int s_scanX, s_scanY, s_scanZ;
 uint8_t s_border[4][CHUNK_HEIGHT][CHUNK_SIZE];     // cópia das bordas vizinhas
 bool s_hasSide[4];
 
-// Espalha a luz de uma célula para os 6 vizinhos.
-void spread(int i) {
-    static const int step[6][3] = { {-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1} };
+inline void spreadNeighbor(int n, int lvl1, int level) {
+    if (s_work[n] >= lvl1) return;
+    const int opacity = s_opacity[s_cells[n]];
+    if (opacity >= 15) return;
+    const int next = (opacity > 1) ? (level - opacity) : lvl1;
+    if (next > s_work[n]) { s_work[n] = (uint8_t)next; push(n); }
+}
+
+// Espalha a luz de uma célula para os 6 vizinhos com deslocamentos diretos.
+inline void spread(int i) {
     const int level = s_work[i];
     if (level < 2) return;
+    const int lvl1 = level - 1;
     const int x = i >> 11, y = (i >> 4) & 127, z = i & 15;
-    for (int d = 0; d < 6; d++) {
-        const int nx = x + step[d][0], ny = y + step[d][1], nz = z + step[d][2];
-        if (nx < 0 || nx > 15 || nz < 0 || nz > 15 || ny < 0 || ny >= CHUNK_HEIGHT) continue;
-        const int n = lightIndex(nx, ny, nz);
-        if (s_work[n] >= level - 1) continue;
-        const int opacity = blockOpacity(s_cells[n]);
-        const int next = level - (opacity > 1 ? opacity : 1);
-        if (opacity < 15 && next > s_work[n]) { s_work[n] = (uint8_t)next; push(n); }
-    }
+    if (x > 0)                spreadNeighbor(i - 2048, lvl1, level);
+    if (x < 15)               spreadNeighbor(i + 2048, lvl1, level);
+    if (y > 0)                spreadNeighbor(i - 16,   lvl1, level);
+    if (y < CHUNK_HEIGHT - 1) spreadNeighbor(i + 16,   lvl1, level);
+    if (z > 0)                spreadNeighbor(i - 1,    lvl1, level);
+    if (z < 15)               spreadNeighbor(i + 1,    lvl1, level);
 }
 
 } // namespace
 
+int g_skyDarkness = 0;
+
+int blockEmission(uint8_t b) {
+    if (!s_tablesReady) initLightTables();
+    return s_emission[b];
+}
+
+int blockOpacity(uint8_t b) {
+    if (!s_tablesReady) initLightTables();
+    return s_opacity[b];
+}
+
 void lightBegin(const uint8_t blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE],
-                const uint8_t* const sides[4]) {
+                const uint8_t* const sides[4], bool sky) {
+    if (!s_tablesReady) initLightTables();
+    s_sky = sky;
     s_cells = &blocks[0][0][0];                       // mesma ordem de lightIndex
     s_head = s_tail = 0;
     s_top = 0;
     s_index = 0;
+    s_scanX = s_scanY = s_scanZ = 0;
     s_stage = TOP;
+
+    // Desempacota 2 nibbles por byte nas bordas X (d=0,1) e direto no byte nas bordas Z (d=2,3).
     for (int d = 0; d < 4; d++) {
         s_hasSide[d] = sides[d] != nullptr;
         if (!sides[d]) continue;
-        for (int y = 0; y < CHUNK_HEIGHT; y++)
-            for (int k = 0; k < CHUNK_SIZE; k++) {
-                const int ox = d == 0 ? 15 : d == 1 ? 0 : k, oz = d == 2 ? 15 : d == 3 ? 0 : k;
-                s_border[d][y][k] = (uint8_t)lightGet(sides[d], ox, y, oz);
+        const uint8_t* nb = sides[d];
+        if (d < 2) {
+            const int xBase = (d == 0 ? 15 : 0) << 10;
+            for (int y = 0; y < CHUNK_HEIGHT; y++) {
+                const uint8_t* src = nb + xBase + (y << 3);
+                uint8_t* dst = s_border[d][y];
+                for (int k = 0; k < 8; k++) {
+                    const uint8_t p = src[k];
+                    dst[k * 2]     = p & 15;
+                    dst[k * 2 + 1] = p >> 4;
+                }
             }
+        } else {
+            const int zShift = (d == 2) ? 4 : 0;   // d==2: z=15 (alto); d==3: z=0 (baixo)
+            const int zByte  = (d == 2) ? 7 : 0;
+            for (int k = 0; k < CHUNK_SIZE; k++) {
+                const uint8_t* src = nb + (k << 10) + zByte;
+                for (int y = 0; y < CHUNK_HEIGHT; y++)
+                    s_border[d][y][k] = (src[y << 3] >> zShift) & 15;
+            }
+        }
     }
+
+    if (sky) return;
+    for (int d = 0; d < 4; d++) {
+        if (!s_hasSide[d]) continue;
+        const uint8_t* p = &s_border[d][0][0];
+        for (int i = 0; i < CHUNK_HEIGHT * CHUNK_SIZE; i++)
+            if (p[i] > 1) return;                        // vem luz do vizinho
+    }
+    for (int i = 0; i < CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE; i++)
+        if (s_emission[s_cells[i]]) return;
+    memset(s_work, 0, sizeof(s_work));
+    s_stage = DONE;
 }
 
 bool lightStep() {
     switch (s_stage) {
     case TOP: {       // bloco mais alto, uma fatia x por passo
+        const int xBase = s_index << 11;
         for (int z = 0; z < CHUNK_SIZE; z++)
             for (int y = CHUNK_HEIGHT - 1; y > s_top; y--)
-                if (s_cells[lightIndex(s_index, y, z)] != AIR) { s_top = y; break; }
+                if (s_cells[xBase | (y << 4) | z] != AIR) { s_top = y; break; }
         if (++s_index < CHUNK_SIZE) return false;
-        s_top = s_top < CHUNK_HEIGHT - 2 ? s_top + 2 : CHUNK_HEIGHT - 1;
+        // A luz dos blocos sobe até 15 acima do terreno; a do céu já é 15 lá.
+        const int margin = s_sky ? 2 : 16;
+        s_top = s_top < CHUNK_HEIGHT - margin ? s_top + margin : CHUNK_HEIGHT - 1;
         s_index = 0;
         s_stage = COLUMNS;
         return false;
     }
-    case COLUMNS: {   // luz do céu, 4 colunas por passo
-        for (int n = 0; n < 4; n++, s_index++) {
+    case COLUMNS: {   // luz do céu, 8 colunas por passo
+        for (int n = 0; n < 8 && s_index < CHUNK_SIZE * CHUNK_SIZE; n++, s_index++) {
             const int x = s_index >> 4, z = s_index & 15;
-            for (int y = CHUNK_HEIGHT - 1; y > s_top; y--) s_work[lightIndex(x, y, z)] = 15;
+            int idx = (x << 11) | ((CHUNK_HEIGHT - 1) << 4) | z;
+            for (int y = CHUNK_HEIGHT - 1; y > s_top; y--, idx -= 16) s_work[idx] = s_sky ? 15 : 0;
             int sky = 15;
-            for (int y = s_top; y >= 0; y--) {
-                const int i = lightIndex(x, y, z);
-                const int opacity = blockOpacity(s_cells[i]);
-                sky = opacity >= 15 || sky <= opacity ? 0 : sky - opacity;
-                const int emit = blockEmission(s_cells[i]);
-                s_work[i] = (uint8_t)(emit > sky ? emit : sky);
+            for (int y = s_top; y >= 0; y--, idx -= 16) {
+                const uint8_t b = s_cells[idx];
+                const int opacity = s_opacity[b];
+                sky = (opacity >= 15 || sky <= opacity) ? 0 : sky - opacity;
+                const int emit = s_emission[b];
+                s_work[idx] = (uint8_t)(s_sky ? sky : emit);
             }
         }
         if (s_index < CHUNK_SIZE * CHUNK_SIZE) return false;
@@ -106,32 +172,59 @@ bool lightStep() {
     }
     case BORDERS: {   // luz vinda dos vizinhos, um lado por passo
         const int d = s_index;
-        if (s_hasSide[d])
-            for (int y = 0; y <= s_top; y++)
+        if (s_hasSide[d]) {
+            for (int y = 0; y <= s_top; y++) {
+                const uint8_t* brd = s_border[d][y];
                 for (int k = 0; k < CHUNK_SIZE; k++) {
-                    const int x = d == 0 ? 0 : d == 1 ? 15 : k, z = d == 2 ? 0 : d == 3 ? 15 : k;
-                    const int i = lightIndex(x, y, z);
-                    const int opacity = blockOpacity(s_cells[i]);
+                    const int x = (d == 0) ? 0 : (d == 1) ? 15 : k;
+                    const int z = (d == 2) ? 0 : (d == 3) ? 15 : k;
+                    const int i = (x << 11) | (y << 4) | z;
+                    const int opacity = s_opacity[s_cells[i]];
                     if (opacity >= 15) continue;
-                    const int level = s_border[d][y][k] - (opacity > 1 ? opacity : 1);
+                    const int level = brd[k] - ((opacity > 1) ? opacity : 1);
                     if (level > s_work[i]) s_work[i] = (uint8_t)level;
                 }
+            }
+        }
         if (++s_index < 4) return false;
-        s_index = 0;
+        s_scanX = s_scanY = s_scanZ = 0;
         s_stage = SPREAD;
         return false;
     }
-    case SPREAD: {    // até 128 células por passo; s_index percorre todo o volume
-        const int end = (s_top + 1) * CHUNK_SIZE * CHUNK_SIZE;
-        for (int n = 0; n < 64; n++) {
+    case SPREAD: {    // varredura em ordem de memória (x, y, z) pulando 4 células < 2 por vez
+        int spreads = 0;
+        while (spreads < 64) {
             if (s_head != s_tail) {
                 const int i = s_queue[s_head];
                 s_head = (s_head + 1) & (QUEUE - 1);
                 spread(i);
-            } else if (s_index < end) {
-                const int y = s_index >> 8, x = (s_index >> 4) & 15, z = s_index & 15;
-                s_index++;
-                spread(lightIndex(x, y, z));
+                spreads++;
+            } else if (s_scanX < CHUNK_SIZE) {
+                int skipped = 0;
+                while (s_scanX < CHUNK_SIZE && skipped < 256) {
+                    const int rowBase = (s_scanX << 11) | (s_scanY << 4);
+                    const uint32_t w = *(const uint32_t*)&s_work[rowBase + s_scanZ];
+                    if ((w & 0xfefefefeU) != 0) {
+                        for (int k = 0; k < 4; k++) {
+                            const int idx = rowBase + s_scanZ + k;
+                            if (s_work[idx] >= 2) { spread(idx); spreads++; }
+                        }
+                        s_scanZ += 4;
+                        if (s_scanZ >= CHUNK_SIZE) {
+                            s_scanZ = 0;
+                            if (++s_scanY > s_top) { s_scanY = 0; s_scanX++; }
+                        }
+                        if (spreads >= 64) break;
+                    } else {
+                        skipped++;
+                        s_scanZ += 4;
+                        if (s_scanZ >= CHUNK_SIZE) {
+                            s_scanZ = 0;
+                            if (++s_scanY > s_top) { s_scanY = 0; s_scanX++; }
+                        }
+                    }
+                }
+                if (skipped >= 256 && spreads == 0) return false;
             } else {
                 s_stage = DONE;
                 return true;
@@ -148,7 +241,12 @@ const uint8_t* lightResult() { return s_work; }
 
 void lightCompute(const uint8_t blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE],
                   const uint8_t* const sides[4], uint8_t* out) {
-    lightBegin(blocks, sides);
-    while (!lightStep()) {}
-    for (int i = 0; i < LIGHT_BYTES; i++) out[i] = (uint8_t)(s_work[2 * i] | (s_work[2 * i + 1] << 4));
+    for (int channel = 0; channel < 2; channel++) {
+        const uint8_t* side[4];
+        for (int d = 0; d < 4; d++) side[d] = sides[d] ? sides[d] + channel * LIGHT_BYTES : nullptr;
+        lightBegin(blocks, side, channel == 0);
+        while (!lightStep()) {}
+        uint8_t* dst = out + channel * LIGHT_BYTES;
+        for (int i = 0; i < LIGHT_BYTES; i++) dst[i] = (uint8_t)(s_work[2 * i] | (s_work[2 * i + 1] << 4));
+    }
 }

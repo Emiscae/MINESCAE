@@ -14,6 +14,12 @@ void biomeInit(uint64_t seed);
 Climate biomeClimate(int x, int z);
 Biome biomeFromClimate(const Climate& c);
 
+// Versões inteiras Q16 (1.0 = 65536), usadas pelo gerador sem ponto flutuante.
+void biomeClimateQ16(int x, int z, int32_t& temp16, int32_t& hum16);
+void biomeClimateCachedQ16(int x, int z, int32_t& temp16, int32_t& hum16);
+Biome biomeFromClimateQ16(int32_t temp16, int32_t hum16);
+void biomeRememberQ16(int x, int z, int32_t temp16, int32_t hum16);
+
 // Guarda o clima de uma coluna para as cores não precisarem ser recalculadas na malha.
 void biomeRemember(int x, int z, const Climate& c);
 

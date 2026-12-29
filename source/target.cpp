@@ -93,7 +93,7 @@ bool raycastBlock(float ox, float oy, float oz, float dx, float dy, float dz, Bl
             if (rayBox(o, d, box, &t, &axis)) {
                 int n[3] = {0, 0, 0};
                 if (axis >= 0) n[axis] = -step[axis];
-                *hit = {cell[0], cell[1], cell[2], n[0], n[1], n[2], block, box};
+                *hit = {cell[0], cell[1], cell[2], n[0], n[1], n[2], block, box, t};
                 return true;
             }
         }

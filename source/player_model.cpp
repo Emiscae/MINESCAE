@@ -3,6 +3,8 @@
 
 #include "player_model.h"
 #include "multiplayer.h"
+#include "light.h"
+#include "world.h"
 
 namespace {
 
@@ -155,7 +157,9 @@ void playerModelDraw(int id, float x, float y, float z, float yaw, float pitch, 
 
     glBindTexture(0, s_textures[id]);
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);
-    glColor(RGB15(31, 31, 31));
+    const int level = worldLight((int)floorf(s.x), (int)floorf(s.y + 1.0f), (int)floorf(s.z));
+    const int v = lightShade(level < 0 ? 15 : level);
+    glColor(RGB15(v, v, v));
 
     glPushMatrix();
     glTranslatef32(floattof32(s.x), floattof32(s.y), floattof32(s.z));
@@ -188,4 +192,7 @@ void playerModelDraw(int id, float x, float y, float z, float yaw, float pitch, 
     glPopMatrix(1);
 }
 
-void playerModelFinish() { glBindTexture(0, s_atlas); }
+void playerModelFinish() {
+    glColor(RGB15(31, 31, 31));
+    glBindTexture(0, s_atlas);
+}

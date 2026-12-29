@@ -2,6 +2,15 @@
 #include <string.h>
 #include <time.h>
 #include "menu.h"
+#include "survival.h"
+#include "light.h"
+#include "items.h"
+#include "items_lz_bin.h"
+#include "daytime.h"
+#include "zombie.h"
+#include "mobs.h"
+#include "mob_model.h"
+#include "mobs_bin.h"
 #include "movement.h"
 #include "player_model.h"
 #include "hud.h"
@@ -53,6 +62,52 @@ static uint32_t clockSeed() {
 }
 
 // Cada toque em um item passa para o próximo da lista.
+static void lzDecompress(const u8* in, u8* out);
+
+// Seed digitada: número vale como está; texto vira número como na Beta; vazio = relógio.
+static uint32_t seedFromText(const char* text) {
+    if (!text[0]) return clockSeed();
+    char* end;
+    const long long number = strtoll(text, &end, 10);
+    if (!*end) return (uint32_t)number;
+    uint32_t hash = 0;
+    for (; *text; text++) hash = 31 * hash + (uint8_t)*text;
+    return hash;
+}
+
+// Tela "criar mundo". false = voltar.
+static bool createWorld(bool* survival, uint32_t* seed) {
+    static char text[24] = "";
+    static bool mode = true;
+    int cursor = 0;
+    while (true) {
+        char modeLabel[32], seedLabel[32];
+        snprintf(modeLabel, sizeof(modeLabel), "Mode: %s", mode ? "Survival" : "Creative");
+        snprintf(seedLabel, sizeof(seedLabel), "Seed: %.14s", text[0] ? text : "random");
+        cursor = menuChoose("Create World (B = back)", modeLabel, seedLabel, "Create", cursor);
+        if (cursor < 0) return false;
+        if (cursor == 0) mode = !mode;
+        else if (cursor == 1) menuKeyboard("Seed (empty = random)", text, sizeof(text));
+        else break;
+    }
+    *survival = mode;
+    *seed = seedFromText(text);
+    return true;
+}
+
+// O tile de terra do pacote escolhido (ou o embutido) para o fundo dos menus.
+static void loadMenuBackground() {
+    u16* atlas = (u16*)malloc(256 * 256 * sizeof(u16));
+    if (!atlas) return;
+    lzDecompress((const u8*)texture_lz_bin, (u8*)atlas);
+    packLoadTerrain(atlas);
+    static u16 tile[256];
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) tile[y * 16 + x] = atlas[y * 256 + 2 * 16 + x];
+    menuSetBackground(tile);
+    free(atlas);
+}
+
 static void chooseLook() {
     int cursor = 0;
     while (true) {
@@ -60,7 +115,7 @@ static void chooseLook() {
         snprintf(pack, sizeof(pack), "Pack: %s", packName());
         snprintf(skin, sizeof(skin), "Skin: %s", skinName());
         cursor = menuChoose("Textures & Skin", pack, skin, "Done", cursor);
-        if (cursor == 0) packNext();
+        if (cursor == 0) { packNext(); loadMenuBackground(); }
         else if (cursor == 1) skinNext();
         else break;
     }
@@ -168,6 +223,33 @@ bool lookedAtBlock(float x, float y, float z, float camRotX, float camRotY, Bloc
     return raycastBlock(x, y + EYE_HEIGHT, z, dirX, dirY, dirZ, hit);
 }
 
+static Survival s_life;
+static uint32_t s_roll = 2463534242u;
+static uint32_t roll() {
+    s_roll ^= s_roll << 13;
+    s_roll ^= s_roll >> 17;
+    s_roll ^= s_roll << 5;
+    return s_roll;
+}
+
+// Soco: acerta o animal mirado se ele estiver na frente do bloco, até 4 blocos.
+static bool attackMobLookedAt(float x, float y, float z, float camRotX, float camRotY) {
+    BlockHit hit;
+    const float reach = lookedAtBlock(x, y, z, camRotX, camRotY, &hit) && hit.distance < 4.0f
+                            ? hit.distance : 4.0f;
+    float dirX, dirY, dirZ;
+    getLookDirection(camRotX, camRotY, &dirX, &dirY, &dirZ);
+    const int item = hudItem();                    // espadas e ferramentas batem mais
+    int killed = -1;
+    const bool hitMob = entitiesAttack(x, y + EYE_HEIGHT, z, dirX, dirY, dirZ, reach,
+                                       item < 0 ? 1 : ITEMS[item].damage, &killed);
+    if (killed >= 0) {
+        const Stack drop = mobDrop(killed, roll());
+        if (drop.count) survivalAdd(s_life, drop.id, drop.count);
+    }
+    return hitMob;
+}
+
 // Retorna true se encontrou e quebrou um bloco
 bool breakBlockLookedAt(float playerX, float playerY, float playerZ, float camRotX, float camRotY) {
     BlockHit hit;
@@ -209,6 +291,8 @@ bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
     // Blocos sem colisão podem ser colocados onde o jogador está.
     const bool door = blockType == WOOD_DOOR || blockType == IRON_DOOR;
     if (door && worldGetBlock(px, py + 1, pz) != AIR) return false;
+    Aabb placed;
+    if (blockCollisionBox(blockType, px, py, pz, &placed) && entitiesIntersect(placed)) return false;
     if (!intersects && worldSetBlock(px, py, pz, blockType)) {
         if (door) worldSetBlock(px, py + 1, pz, blockType + 1);
         changedBlockX = px;
@@ -218,6 +302,100 @@ bool placeBlockLookedAt(float playerX, float playerY, float playerZ, float camRo
         return true;
     }
     return false;
+}
+
+// Muda um bloco e anota para mandar ao servidor.
+static bool changeBlock(int x, int y, int z, uint8_t block) {
+    if (!worldSetBlock(x, y, z, block)) return false;
+    changedBlockX = x;
+    changedBlockY = y;
+    changedBlockZ = z;
+    changedBlockType = block;
+    return true;
+}
+
+// Balde vazio: segue a mira até a primeira água ou lava parada e a recolhe.
+static bool collectLiquid(float x, float y, float z, float camRotX, float camRotY) {
+    float dx, dy, dz;
+    getLookDirection(camRotX, camRotY, &dx, &dy, &dz);
+    for (float t = 0.0f; t <= REACH; t += 0.1f) {
+        const int bx = (int)floorf(x + dx * t), by = (int)floorf(y + EYE_HEIGHT + dy * t),
+                  bz = (int)floorf(z + dz * t);
+        const uint8_t block = worldGetBlock(bx, by, bz);
+        if (block == WATER || block == LAVA) {
+            const int filled = findItem(USE_POUR, block);
+            if (!changeBlock(bx, by, bz, AIR)) return false;
+            hudReplaceItem(filled);
+            return true;
+        }
+        if (block != AIR && !blockIsPassable(block) && !blockIsLiquid(block)) break;
+    }
+    return false;
+}
+
+// Enxada: grama ou terra com ar em cima vira terra arada.
+static bool tillBlock(float x, float y, float z, float camRotX, float camRotY) {
+    BlockHit hit;
+    if (!lookedAtBlock(x, y, z, camRotX, camRotY, &hit)) return false;
+    if ((hit.block != GRASS && hit.block != DIRT) || worldGetBlock(hit.x, hit.y + 1, hit.z) != AIR) return false;
+    return changeBlock(hit.x, hit.y, hit.z, FARMLAND);
+}
+
+// ---- sobrevivência -----------------------------------------------------------
+
+// Encostando em um cacto? (A colisão dele é 1/16 menor que o bloco.)
+static bool touchesCactus(const Mover& m) {
+    for (int x = (int)floorf(m.x - 0.4f); x <= (int)floorf(m.x + 0.4f); x++)
+        for (int y = (int)floorf(m.y - 0.1f); y <= (int)floorf(m.y + 1.8f); y++)
+            for (int z = (int)floorf(m.z - 0.4f); z <= (int)floorf(m.z + 0.4f); z++)
+                if (worldGetBlock(x, y, z) == CACTUS && m.x + 0.31f > x + 0.0625f && m.x - 0.31f < x + 0.9375f &&
+                    m.z + 0.31f > z + 0.0625f && m.z - 0.31f < z + 0.9375f && m.y < y + 0.95f && m.y + 1.8f > y)
+                    return true;
+    return false;
+}
+
+static void lifeTick(Mover& m, float previousY) {
+    const int x = (int)floorf(m.x), z = (int)floorf(m.z);
+    const uint8_t feet = worldGetBlock(x, (int)floorf(m.y + 0.1f), z);
+    const uint8_t head = worldGetBlock(x, (int)floorf(m.y + 1.62f), z);
+    SurvivalEnv env;
+    env.fallen = previousY - m.y;
+    env.onGround = m.onGround;
+    env.inLiquid = blockIsLiquid(feet);
+    env.softLanding = blockIsWater(feet) || feet == COBWEB || feet == LADDER;
+    env.headInWater = blockIsWater(head);
+    env.inLava = blockIsLava(feet) || blockIsLava(head);
+    env.onCactus = touchesCactus(m);
+    env.inVoid = m.y < -16;
+    survivalTick(s_life, env);
+
+    float dx, dz;
+    const int hits = entitiesTakeHits(&dx, &dz);
+    if (hits && s_life.invulnerable == 0 && s_life.health > 0) {
+        survivalDamage(s_life, hits);
+        m.vx += dx * 0.4f;                   // empurrão
+        m.vz += dz * 0.4f;
+        m.vy = 0.36f;
+        m.onGround = false;
+    }
+}
+
+// Segurar R: acumula ticks no bloco mirado até quebrar.
+struct Digging { int x, y, z, progress, total, pause; };
+
+static bool digTick(Digging& d, const BlockHit* hit, bool slow) {
+    if (d.pause > 0) { d.pause--; return false; }
+    if (!hit) { d.progress = 0; return false; }
+    if (hit->x != d.x || hit->y != d.y || hit->z != d.z) d = {hit->x, hit->y, hit->z, 0, 0, 0};
+    d.total = breakTicks(hit->block, hudItem(), slow);
+    if (d.total < 0 || ++d.progress < d.total) return false;
+
+    d.progress = 0;
+    d.pause = 5;
+    if (!worldSetBlock(d.x, d.y, d.z, AIR)) return false;
+    const Stack drop = blockDrop(hit->block, roll());
+    if (drop.count) survivalAdd(s_life, drop.id, drop.count);
+    return true;
 }
 
 // RAM livre: o que o heap ainda pode crescer + blocos já liberados dentro dele.
@@ -254,6 +432,8 @@ static void lzDecompress(const u8* in, u8* out) {
 static u8 s_hudData[PACK_HUD_BYTES] __attribute__((aligned(4)));
 static u8 s_skin[PACK_SKIN_BYTES] __attribute__((aligned(4)));          // a própria
 
+static u8 s_mobSkins[MOB_SKINS * MOB_SKIN_BYTES] __attribute__((aligned(4)));
+
 // Abre o atlas num buffer temporário, envia para a VRAM e libera a RAM.
 static bool loadTexture(int atlasTexture) {
     u16* atlas = (u16*)malloc(256 * 256 * sizeof(u16));
@@ -261,7 +441,14 @@ static bool loadTexture(int atlasTexture) {
     lzDecompress((const u8*)texture_lz_bin, (u8*)atlas);
     memcpy(s_hudData, hud_bin, hud_bin_size < sizeof(s_hudData) ? hud_bin_size : sizeof(s_hudData));
     memcpy(s_skin, skins_bin, PACK_SKIN_BYTES);
-    packLoad(atlas, s_hudData, s_skin);
+    memcpy(s_mobSkins, mobs_bin, sizeof(s_mobSkins));
+    u16* items = (u16*)malloc(256 * 256 * sizeof(u16));
+    if (items) lzDecompress((const u8*)items_lz_bin, (u8*)items);
+    packLoad(atlas, s_hudData, s_skin, s_mobSkins, items);
+    if (items) {
+        hudLoadItems(items);
+        free(items);
+    }
     hudSetImages(s_hudData);
     for (int row = 0; row < 16; row++)
         for (int col = 0; col < 16; col++) {
@@ -359,6 +546,7 @@ int main()
     glBindTexture(0, textureID);
 
     packScan();
+    loadMenuBackground();
 
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -373,15 +561,17 @@ int main()
 
     uint32_t seed = 0;
     bool server = false;
+    bool survival = false;
     while (true) {
         const int mode = menuChoose("MINESCAE", "Singleplayer", "Multiplayer", "Textures & Skin");
-        if (mode < 0) return 0;
+        if (mode == -1) return 0;
+        if (mode == -2) continue;
         if (mode == 2) {
             chooseLook();
             continue;
         }
         if (mode == 0) {
-            seed = FIXED_SEED ? FIXED_SEED : clockSeed();
+            if (!createWorld(&survival, &seed)) continue;
             break;
         }
         bool connected = false;
@@ -401,6 +591,13 @@ int main()
     // Os outros usam a skin embutida até a deles chegar do servidor.
     playerModelInit(textureID, (const uint8_t*)skins_bin);
     if (server) multiplayerSendSkin(s_skin);
+    mobModelInit(s_mobSkins);
+    glBindTexture(0, textureID);
+    entitiesReset();
+    mobsReset(seed);
+    zombiesReset(seed);
+    daytimeReset();
+    g_skyDarkness = 0;
 
     if (!loadWorld(seed, server, &x, &y, &z)) {
         iprintf("\nConnection lost.\nPress <START> to exit.\n");
@@ -430,6 +627,11 @@ int main()
     Mover previous = mover;
     int tickPhase = 0;
     bool jumpPressed = false;
+    survivalReset(s_life);
+    hudSetSurvival(survival ? &s_life : nullptr);
+    const float spawnX = x, spawnY = y, spawnZ = z;
+    Digging dig = {0, 0, 0, 0, 0, 0};
+    bool digging = true;             // false enquanto o R acertou um mob
     hudShow();
     uint32_t lastStep = s_vblanks;
 
@@ -464,10 +666,33 @@ int main()
             if (++tickPhase >= 3) {
                 tickPhase = 0;
                 previous = mover;
-                movementTick(mover,
-                             ((keys & KEY_UP) ? 1 : 0) - ((keys & KEY_DOWN) ? 1 : 0),
-                             ((keys & KEY_RIGHT) ? 1 : 0) - ((keys & KEY_LEFT) ? 1 : 0),
-                             (keys & KEY_START) || jumpPressed, camRotY * (M_PI / 180.0f), sneaking);
+                if (!survival || s_life.health > 0)
+                    movementTick(mover,
+                                 ((keys & KEY_UP) ? 1 : 0) - ((keys & KEY_DOWN) ? 1 : 0),
+                                 ((keys & KEY_RIGHT) ? 1 : 0) - ((keys & KEY_LEFT) ? 1 : 0),
+                                 (keys & KEY_START) || jumpPressed, camRotY * (M_PI / 180.0f), sneaking);
+                if (!server) {
+                    daytimeTick();
+                    mobsSpawn(mover.x, mover.z);
+                    zombiesSpawn(mover.x, mover.y, mover.z);
+                    entitiesTick(mover.x, mover.y, mover.z);
+                }
+                if (survival && s_life.health > 0) {
+                    lifeTick(mover, previous.y);
+                    if ((keys & KEY_R) && digging) {
+                        BlockHit hit;
+                        const bool aimed = lookedAtBlock(mover.x, mover.y - mover.stepOffset, mover.z,
+                                                         camRotX, camRotY, &hit);
+                        if (digTick(dig, aimed ? &hit : nullptr, !mover.onGround)) {
+                            s_life.changed = true;
+                        }
+                    } else {
+                        dig.progress = 0;
+                    }
+                } else {
+                    float dx, dz;
+                    entitiesTakeHits(&dx, &dz);      // sem vida para perder
+                }
                 jumpPressed = false;
             }
         }
@@ -479,15 +704,37 @@ int main()
         y = feetY -
             (previous.stepOffset + (mover.stepOffset - previous.stepOffset) * blend);
 
-        if ((keysD & KEY_R) && breakBlockLookedAt(x, y, z, camRotX, camRotY)) {
-            multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+        const bool alive = !survival || s_life.health > 0;
+        if (!(keys & KEY_R)) digging = true;
+        if (alive && (keysD & KEY_R)) {
+            if (attackMobLookedAt(x, y, z, camRotX, camRotY)) digging = false;
+            else if (!survival && breakBlockLookedAt(x, y, z, camRotX, camRotY))
+                multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
         }
-        if ((keysD & KEY_L) && placeBlockLookedAt(x, y, z, camRotX, camRotY, hudBlock(), feetY)) {
-            multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
-            if ((changedBlockType == WOOD_DOOR || changedBlockType == IRON_DOOR) &&
-                changedBlockY + 1 < CHUNK_HEIGHT) {
-                multiplayerSendBlock(changedBlockX, changedBlockY + 1, changedBlockZ,
-                                     changedBlockType + 1);
+        if (alive && (keysD & KEY_L) && !(survival && survivalEat(s_life, hudSlot()))) {
+            const int item = hudItem();
+            const ItemUse use = item < 0 ? USE_PLACE : ITEMS[item].use;
+            bool changed = false, swapped = false;
+            if (use == USE_BUCKET) {
+                changed = swapped = collectLiquid(x, y, z, camRotX, camRotY);
+            } else if (use == USE_HOE) {
+                changed = tillBlock(x, y, z, camRotX, camRotY);
+            } else if (hudBlock() != AIR) {
+                changed = placeBlockLookedAt(x, y, z, camRotX, camRotY, hudBlock(), feetY);
+                if (changed && use == USE_POUR) {          // o balde esvazia
+                    hudReplaceItem(findItem(USE_BUCKET, AIR));
+                    swapped = true;
+                }
+            }
+            if (survival && changed && use == USE_PLACE) survivalUse(s_life, hudSlot());
+            if (survival && swapped) s_life.changed = true;
+            if (swapped && !debugScreen) hudRefresh();
+            if (changed) {
+                multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+                if ((changedBlockType == WOOD_DOOR || changedBlockType == IRON_DOOR) &&
+                    changedBlockY + 1 < CHUNK_HEIGHT) {
+                    multiplayerSendBlock(changedBlockX, changedBlockY + 1, changedBlockZ, changedBlockType + 1);
+                }
             }
         }
         // SELECT liga e desliga o agachar (o botão da tela faz o mesmo).
@@ -506,6 +753,17 @@ int main()
                 touchPosition touch;
                 touchRead(&touch);
                 const HudAction action = hudTouch(touch.px, touch.py);
+                if (action == HUD_RESPAWN) {
+                    mover = {spawnX, spawnY, spawnZ, 0, 0, 0, 0, false};
+                    previous = mover;
+                    worldPreload((int)floorf(spawnX) >> 4, (int)floorf(spawnZ) >> 4, (int)spawnY);
+                    entitiesReset();
+                    s_life.health = MAX_HEALTH;          // o inventário fica
+                    s_life.air = MAX_AIR;
+                    s_life.fall = 0;
+                    hudShow();
+                    lastStep = s_vblanks;
+                }
                 if (action == HUD_VIEW) {
                     viewMode = (viewMode + 1) % 3;
                     playerModelReset(0);
@@ -520,6 +778,17 @@ int main()
                     initBottomScreen();          // volta ao console (o bitmap usou a VRAM dele)
                     profResetPeaks();
                 }
+            }
+        }
+
+        // A tela de baixo acompanha vida e inventário.
+        if (survival && s_life.changed) {
+            s_life.changed = false;
+            if (s_life.health <= 0) {
+                debugScreen = false;
+                hudShow();
+            } else if (!debugScreen) {
+                hudRefresh();
             }
         }
 
@@ -544,8 +813,10 @@ int main()
             glClearColor(3, 6, 18, 31);
             glFogOffset(0x6000);
         } else {
-            glFogColor(18, 20, 24, 31);
-            glClearColor(18, 20, 24, 31);
+            int r, g, b;
+            daytimeSkyColor(&r, &g, &b);
+            glFogColor(r, g, b, 31);
+            glClearColor(r, g, b, 31);
             glFogOffset(0x7000);
         }
 
@@ -580,12 +851,20 @@ int main()
         glBindTexture(0, textureID);
         const uint32_t drawStart = profNow();
         BlockHit looked;                 // antes do mundo: não some se faltar polígono
-        if (lookedAtBlock(x, y, z, camRotX, camRotY, &looked)) drawBlockOutline(looked);
+        if (lookedAtBlock(x, y, z, camRotX, camRotY, &looked)) {
+            drawBlockOutline(looked);
+            if (survival && dig.progress > 0 && dig.total > 0 && looked.x == dig.x && looked.y == dig.y &&
+                looked.z == dig.z)
+                drawBlockCrack(looked, dig.progress * 10 / dig.total);
+        }
         if (viewMode) {                  // o próprio boneco
             playerModelDraw(0, x, feetY, z, (180.0f - camRotY) * (M_PI / 180.0f), camRotX, true, sneaking);
             playerModelFinish();
         }
+        worldSetSkyDarkness(daytimeSkyDarkness());
+        if (!blockIsLiquid(eyeBlock)) daytimeDrawSky(viewX, viewY + EYE_HEIGHT, viewZ);
         multiplayerRenderPlayers();
+        entitiesRender(tickPhase / 3.0f, viewX, viewZ, viewRotY, textureID);
         glPolyFmt(POLY_ALPHA(31) | POLY_CULL_BACK | POLY_FOG);
         worldRender(viewX, viewY, viewZ, viewRotX, viewRotY);
         profAdd(PROF_DRAW, drawStart);
@@ -612,9 +891,9 @@ int main()
         if (!debugScreen) continue;
 
         consoleClear();
-        iprintf("FPS: %d\n", fps);
+        iprintf("FPS: %d  ", fps);
         iprintf("X: %d\nY: %d\nZ: %d\n", (int)floorf(x), (int)y, (int)floorf(z));
-        iprintf("Chunk: %d,%d\nPending: %d%s\n", (int)floorf(x) >> 4, (int)floorf(z) >> 4,
+        iprintf("Chunk: %d,%d  Pending: %d%s\n", (int)floorf(x) >> 4, (int)floorf(z) >> 4,
                 worldPendingChunkCount(x, z), worldGenerating() ? " (gen)" : "");
         iprintf("Ground: %s\n", mover.onGround ? "Yes" : "No");
         iprintf("Biome: %s\n", biomeName((int)floorf(x), (int)floorf(z)));
@@ -624,6 +903,7 @@ int main()
             multiplayerPlayerId());
         iprintf("Mode: %s  Seed: %lu\n", isDSiMode() ? "DSi" : "DS", (unsigned long)seed);
         printRam();
+        iprintf("Mobs: %d Zombies: %d Time: %d\n", mobsCount(), zombiesCount(), daytimeNow());
         iprintf("%s\n", packStatus());
         int others = 0;                     // jogadores que o servidor diz estarem aqui
         for (int id = 1; id <= MULTIPLAYER_MAX_PLAYERS; id++) others += multiplayerPlayers()[id].active;

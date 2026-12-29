@@ -43,6 +43,12 @@ public:
         const int64_t hi = (int64_t)next(26) << 27;
         return (hi + next(27)) * (1.0 / 9007199254740992.0);
     }
+    // Avança exatamente 2 passos como nextDouble(), retornando [0, NOISE_ONE) sem ponto flutuante.
+    int32_t nextQ24() {
+        const int32_t hi = next(24);
+        next(27);
+        return hi;
+    }
 
 private:
     static const uint64_t kMask = (1ULL << 48) - 1;
@@ -59,6 +65,10 @@ struct NoiseTable {
 // Todos os ruídos saem em ponto fixo Q24 (o DS não tem FPU).
 #define NOISE_ONE (1 << 24)
 
+// Inicializa as LUTs internas (fade e mod 12). Chamada por chunkGenInit(),
+// mas também protegida internamente se algum ruído for chamado antes.
+void noiseInit();
+
 // Ruído Perlin em oitavas como na Beta: a oitava i tem frequência 2^-i e amplitude 2^i.
 // Preenche out[sx * sz * sy] na ordem x, z, y. Inclui a peculiaridade da Beta de reaproveitar
 // os gradientes enquanto y continua na mesma célula (sy <= 17, sx e sz <= 16).
@@ -71,4 +81,5 @@ HOT_CODE void perlinOctaves2D(const NoiseTable* gen, int octaves, int64_t* out,
                      double x, double z, int sx, int sz, double xScale, double zScale);
 
 // Soma das oitavas simplex em um ponto (usada no clima). steps = passo por bloco em Q32.
+HOT_CODE int32_t simplexOctavesQ24(const NoiseTable* gen, int octaves, int x, int z, const int64_t* steps);
 double simplexOctaves(const NoiseTable* gen, int octaves, int x, int z, const int64_t* steps);

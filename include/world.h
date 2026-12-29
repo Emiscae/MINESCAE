@@ -51,6 +51,11 @@ bool worldConnectionLost();
 
 // Gera, ilumina e monta tudo em volta do chunk (cx, cz) antes de retornar.
 // false = conexão perdida. progress (opcional) recebe quantos chunks já estão prontos.
+// Noite: 0 (dia) a 11. Ao mudar, as malhas são refeitas aos poucos.
+void worldSetSkyDarkness(int darkness);
+// Luz (0..15) numa célula, ou -1 se aquele chunk não tem luz calculada.
+int worldLight(int x, int y, int z);
+
 bool worldPreload(int cx, int cz, int playerY, void (*progress)(int done, int total) = nullptr);
 
 // Chamar uma vez por frame, depois de mover o jogador. Faz um pouco de trabalho

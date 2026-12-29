@@ -1,10 +1,10 @@
 #include "biome.h"
 #include "noise.h"
+#include <string.h>
 
 namespace {
 
 NoiseTable s_temperature[4], s_humidity[4], s_detail[2];
-
 int64_t s_temperatureStep[4], s_humidityStep[4], s_detailStep[2];
 
 void initSteps(int64_t* steps, int n, double scale, double lacunarity) {
@@ -18,8 +18,8 @@ void initTables(NoiseTable* t, int n, uint64_t seed) {
     for (int i = 0; i < n; i++) t[i].init(rand);
 }
 
-// Cache por coluna: cobre com folga a janela de chunks carregados.
-const int CACHE_CHUNKS = 36;
+// Cache 8x8 (potência de 2: evita % 6 em software no ARM9; ~35 KB no total).
+const int CACHE_CHUNKS = 64;
 struct CachedChunk {
     int cx, cz;
     bool used;
@@ -29,25 +29,33 @@ struct CachedChunk {
 CachedChunk s_cache[CACHE_CHUNKS];
 
 CachedChunk& cacheFor(int cx, int cz) {
-    int sx = cx % 6; if (sx < 0) sx += 6;
-    int sz = cz % 6; if (sz < 0) sz += 6;
-    CachedChunk& c = s_cache[sz * 6 + sx];
+    CachedChunk& c = s_cache[((cz & 7) << 3) | (cx & 7)];
     if (!c.used || c.cx != cx || c.cz != cz) {
         c.used = true;
         c.cx = cx;
         c.cz = cz;
-        for (int i = 0; i < 32; i++) c.valid[i] = 0;
+        memset(c.valid, 0, sizeof(c.valid));
     }
     return c;
 }
 
 void climateBytes(int x, int z, int& t, int& h) {
     CachedChunk& c = cacheFor(x >> 4, z >> 4);
-    const int i = (x & 15) * 16 + (z & 15);
-    if (!(c.valid[i >> 3] & (1 << (i & 7)))) biomeRemember(x, z, biomeClimate(x, z));
+    const int i = ((x & 15) << 4) | (z & 15);
+    if (!(c.valid[i >> 3] & (1 << (i & 7)))) {
+        int32_t t16, h16;
+        biomeClimateQ16(x, z, t16, h16);
+        c.t[i] = (uint8_t)((t16 * 255) >> 16);
+        c.h[i] = (uint8_t)((h16 * 255) >> 16);
+        c.valid[i >> 3] |= (uint8_t)(1 << (i & 7));
+    }
     t = c.t[i];
     h = c.h[i];
 }
+
+inline int32_t clampQ16(int32_t v) { return v < 0 ? 0 : (v > 65536 ? 65536 : v); }
+// Divisão inteira exata por 255 para 0 <= x <= 65025 (sem __aeabi_idiv).
+inline int div255(int x) { return (x + 1 + (x >> 8)) >> 8; }
 
 struct Rgb { int r, g, b; };
 
@@ -55,19 +63,18 @@ struct Rgb { int r, g, b; };
 uint16_t colormap(int x, int z, Rgb cold, Rgb dry, Rgb wet) {
     int t, h;
     climateBytes(x, z, t, h);
-    h = h * t / 255;
+    h = div255(h * t);
     const int wc = 255 - t, wd = t - h;
-    const int r = (cold.r * wc + dry.r * wd + wet.r * h) / 255;
-    const int g = (cold.g * wc + dry.g * wd + wet.g * h) / 255;
-    const int b = (cold.b * wc + dry.b * wd + wet.b * h) / 255;
+    const int r = div255(cold.r * wc + dry.r * wd + wet.r * h);
+    const int g = div255(cold.g * wc + dry.g * wd + wet.g * h);
+    const int b = div255(cold.b * wc + dry.b * wd + wet.b * h);
     return (uint16_t)((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10));
 }
-
-inline double clamp01(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
 
 } // namespace
 
 void biomeInit(uint64_t seed) {
+    noiseInit();
     initTables(s_temperature, 4, seed * 9871ULL);
     initTables(s_humidity, 4, seed * 39811ULL);
     initTables(s_detail, 2, seed * 543321ULL);
@@ -78,37 +85,77 @@ void biomeInit(uint64_t seed) {
     for (int i = 0; i < CACHE_CHUNKS; i++) s_cache[i].used = false;
 }
 
-Climate biomeClimate(int x, int z) {
-    const double detail = simplexOctaves(s_detail, 2, x, z, s_detailStep) * 1.1 + 0.5;
-    const double t = simplexOctaves(s_temperature, 4, x, z, s_temperatureStep);
-    const double h = simplexOctaves(s_humidity, 4, x, z, s_humidityStep);
+void biomeClimateQ16(int x, int z, int32_t& temp16, int32_t& hum16) {
+    const int32_t detailQ24 = simplexOctavesQ24(s_detail, 2, x, z, s_detailStep);
+    const int32_t tQ24 = simplexOctavesQ24(s_temperature, 4, x, z, s_temperatureStep);
+    const int32_t hQ24 = simplexOctavesQ24(s_humidity, 4, x, z, s_humidityStep);
 
-    double temp = (t * 0.15 + 0.7) * 0.99 + detail * 0.01;
-    double hum = (h * 0.15 + 0.5) * 0.998 + detail * 0.002;
-    temp = 1.0 - (1.0 - temp) * (1.0 - temp);
-    Climate c = { clamp01(temp), clamp01(hum) };
+    // detail = detail * 1.1 + 0.5 (1.1 em Q16 = 72090)
+    const int32_t detail16 = (int32_t)(((int64_t)detailQ24 * 72090) >> 24) + 32768;
+    // temp = (t * 0.15 + 0.7) * 0.99 + detail * 0.01  (0.1485 = 9732, 0.693 = 45416, 0.01 = 655)
+    int32_t temp = (int32_t)(((int64_t)tQ24 * 9732) >> 24) + 45416 + ((detail16 * 655) >> 16);
+    // hum  = (h * 0.15 + 0.5) * 0.998 + detail * 0.002 (0.1497 = 9811, 0.499 = 32702, 0.002 = 131)
+    int32_t hum  = (int32_t)(((int64_t)hQ24 * 9811) >> 24) + 32702 + ((detail16 * 131) >> 16);
+
+    const int32_t inv = 65536 - temp;
+    temp = 65536 - (int32_t)(((int64_t)inv * inv) >> 16);
+    temp16 = clampQ16(temp);
+    hum16  = clampQ16(hum);
+}
+
+void biomeClimateCachedQ16(int x, int z, int32_t& temp16, int32_t& hum16) {
+    CachedChunk& c = cacheFor(x >> 4, z >> 4);
+    const int i = ((x & 15) << 4) | (z & 15);
+    if (!(c.valid[i >> 3] & (1 << (i & 7)))) {
+        biomeClimateQ16(x, z, temp16, hum16);
+        c.t[i] = (uint8_t)((temp16 * 255) >> 16);
+        c.h[i] = (uint8_t)((hum16 * 255) >> 16);
+        c.valid[i >> 3] |= (uint8_t)(1 << (i & 7));
+        return;
+    }
+    temp16 = (int32_t)c.t[i] * 257;
+    hum16  = (int32_t)c.h[i] * 257;
+}
+
+Climate biomeClimate(int x, int z) {
+    int32_t t16, h16;
+    biomeClimateQ16(x, z, t16, h16);
+    Climate c = { (double)t16 * (1.0 / 65536.0), (double)h16 * (1.0 / 65536.0) };
     return c;
 }
 
-Biome biomeFromClimate(const Climate& c) {
-    // A Beta consulta uma tabela 64x64, então os limites são quantizados.
-    const float t = (int)(c.temperature * 63.0) / 63.0f;
-    const float h = (int)(c.humidity * 63.0) / 63.0f * t;
-    if (t < 0.1f) return BIOME_TUNDRA;
-    if (h < 0.2f) {
-        if (t < 0.5f) return BIOME_TUNDRA;
-        return t < 0.95f ? BIOME_SAVANNA : BIOME_DESERT;
+Biome biomeFromClimateQ16(int32_t temp16, int32_t hum16) {
+    // Equivalente exato à tabela 64x64 da Beta (ti = 0..63, ht = hi * ti em 0..3969).
+    const int ti = (temp16 * 63) >> 16;
+    const int hi = (hum16 * 63) >> 16;
+    const int ht = hi * ti;
+    if (ti < 7) return BIOME_TUNDRA;
+    if (ht < 794) {
+        if (ti < 32) return BIOME_TUNDRA;
+        return ti < 60 ? BIOME_SAVANNA : BIOME_DESERT;
     }
-    if (h > 0.5f && t < 0.7f) return BIOME_SWAMPLAND;
-    if (t < 0.5f) return BIOME_TAIGA;
-    if (t < 0.97f) return h < 0.35f ? BIOME_SHRUBLAND : BIOME_FOREST;
-    if (h < 0.45f) return BIOME_PLAINS;
-    return h < 0.9f ? BIOME_SEASONAL_FOREST : BIOME_RAINFOREST;
+    if (ht > 1984 && ti < 45) return BIOME_SWAMPLAND;
+    if (ti < 32) return BIOME_TAIGA;
+    if (ti < 62) return ht < 1390 ? BIOME_SHRUBLAND : BIOME_FOREST;
+    if (ht < 1787) return BIOME_PLAINS;
+    return ht < 3573 ? BIOME_SEASONAL_FOREST : BIOME_RAINFOREST;
+}
+
+Biome biomeFromClimate(const Climate& c) {
+    return biomeFromClimateQ16((int32_t)(c.temperature * 65536.0), (int32_t)(c.humidity * 65536.0));
+}
+
+void biomeRememberQ16(int x, int z, int32_t temp16, int32_t hum16) {
+    CachedChunk& e = cacheFor(x >> 4, z >> 4);
+    const int i = ((x & 15) << 4) | (z & 15);
+    e.t[i] = (uint8_t)((temp16 * 255) >> 16);
+    e.h[i] = (uint8_t)((hum16 * 255) >> 16);
+    e.valid[i >> 3] |= (uint8_t)(1 << (i & 7));
 }
 
 void biomeRemember(int x, int z, const Climate& c) {
     CachedChunk& e = cacheFor(x >> 4, z >> 4);
-    const int i = (x & 15) * 16 + (z & 15);
+    const int i = ((x & 15) << 4) | (z & 15);
     e.t[i] = (uint8_t)(c.temperature * 255.0);
     e.h[i] = (uint8_t)(c.humidity * 255.0);
     e.valid[i >> 3] |= (uint8_t)(1 << (i & 7));
@@ -129,6 +176,5 @@ const char* biomeName(int x, int z) {
                                    "Shrubland", "Taiga", "Desert", "Plains", "Tundra" };
     int t, h;
     climateBytes(x, z, t, h);
-    const Climate c = { (t + 0.5) / 255.0, (h + 0.5) / 255.0 };
-    return names[biomeFromClimate(c)];
+    return names[biomeFromClimateQ16(t * 257, h * 257)];
 }

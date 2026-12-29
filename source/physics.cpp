@@ -43,9 +43,9 @@ static bool cellBox(int x, int y, int z, Aabb* out) {
     return blockCollisionBox(worldGetBlock(x, y, z), x, y, z, out);
 }
 
-static Aabb playerBox(float x, float y, float z) {
-    return {x - PLAYER_HALF_WIDTH, y, z - PLAYER_HALF_WIDTH,
-            x + PLAYER_HALF_WIDTH, y + PLAYER_HEIGHT, z + PLAYER_HALF_WIDTH};
+static Aabb playerBox(float x, float y, float z, float half = PLAYER_HALF_WIDTH,
+                      float height = PLAYER_HEIGHT) {
+    return {x - half, y, z - half, x + half, y + height, z + half};
 }
 
 static inline bool overlap(float a0, float a1, float b0, float b1) {
@@ -93,8 +93,9 @@ static float sweep(Aabb* p, int axis, float d) {
 }
 
 bool movePlayer(float* x, float* y, float* z, float dx, float dy, float dz,
-                bool wasGrounded, bool* hitY) {
-    const Aabb start = playerBox(*x, *y, *z);
+                bool wasGrounded, bool* hitY,
+                float half, float height) {
+    const Aabb start = playerBox(*x, *y, *z, half, height);
     Aabb p = start;
     const float my = sweep(&p, 1, dy);
     float mx = sweep(&p, 0, dx);
