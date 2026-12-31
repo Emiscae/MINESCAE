@@ -9,8 +9,13 @@
 
 struct Stack { int16_t id; uint8_t count; };       // count 0 = vazio
 
+enum Station : uint8_t { STATION_INVENTORY, STATION_TABLE, STATION_FURNACE };
+
 struct Survival {
     Stack inv[INV_SLOTS];
+    Stack grid[9];                                 // grade de crafting (3x3)
+    Station station;
+    int fuel;                                      // sobra de combustível, em metades de item
     int health, air, invulnerable, lavaTimer;
     float fall;                                    // blocos caídos até agora
     bool changed;                                  // a tela precisa redesenhar
@@ -33,6 +38,8 @@ bool survivalEat(Survival& s, int slot);           // true = comeu
 // Quantos ticks segurando o botão para quebrar o bloco com o item na mão
 // (item = índice em ITEMS ou -1). -1 = inquebrável.
 int breakTicks(uint8_t block, int item, bool slow);
+// A ferramenta na mão consegue colher o bloco? (pedra pede picareta, como na Beta)
+bool canHarvest(uint8_t block, int item);
 // O que o bloco deixa ao quebrar. count 0 = nada. roll = número aleatório.
 Stack blockDrop(uint8_t block, uint32_t roll);
 Stack mobDrop(int entityType, uint32_t roll);

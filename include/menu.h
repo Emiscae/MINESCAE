@@ -11,3 +11,6 @@ bool menuKeyboard(const char* title, char* text, int max);
 // third = nullptr faz um menu de dois; selected é o botão destacado ao abrir.
 int menuChoose(const char* title, const char* first, const char* second,
                const char* third = nullptr, int selected = 0);
+
+// Como menuChoose, com 2 a 4 botões.
+int menuChooseList(const char* title, const char* const* labels, int count, int selected = 0);

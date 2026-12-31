@@ -6,6 +6,7 @@
 #include "blocks.h"
 #include "items.h"
 #include "survival.h"
+#include "crafting.h"
 #include "hearts_bin.h"
 #include "render.h"
 
@@ -30,6 +31,7 @@ int s_slot = 0, s_page = 0;
 Survival* s_survival = nullptr;
 int s_picked = -1;                   // espaço marcado para trocar de lugar
 u16* s_gfx;
+u16 s_dirt[16 * 16];                 // terra escurecida, para o fundo
 bool s_sneaking = false;
 const u8* s_hud;                  // hotbar, seletor e fonte (formato de hud.bin)
 
@@ -51,6 +53,13 @@ bool iconTint(uint8_t block, int* r, int* g, int* b) {
 void fill(int x, int y, int w, int h, u16 color) {
     for (int row = y; row < y + h; row++)
         for (int col = x; col < x + w; col++) s_gfx[row * 256 + col] = color;
+}
+
+// Fundo de terra (em dobro do tamanho), alinhado à tela.
+void backdrop(int x, int y, int w, int h) {
+    for (int row = y; row < y + h; row++)
+        for (int col = x; col < x + w; col++)
+            s_gfx[row * 256 + col] = s_dirt[((row >> 1) & 15) * 16 + ((col >> 1) & 15)];
 }
 
 // Desenha uma imagem pulando os pixels transparentes (bit 15 zerado).
@@ -149,37 +158,70 @@ void drawCount(int x, int y, int count) {          // canto inferior direito
     drawText(x + 18 - textWidth(text), y + 10, text, hudColor(31, 31, 31));
 }
 
-// Mochila: 27 espaços no lugar da grade de blocos.
-const int BAG_Y = 48;
+// Sobrevivência: grade de crafting em cima, mochila no meio.
+const int BAG_Y = 95;
+const int CRAFT_X = 78, CRAFT_Y = 29;
+const int OUT_X = 166, OUT_Y = 49;
+
+// Um espaço de 20x20 com o conteúdo e a quantidade.
+void drawSlot(int x, int y, const Stack& stack, bool picked) {
+    fill(x, y, CELL, CELL, hudColor(24, 24, 24));
+    fill(x + 1, y + 1, 18, 18, picked ? hudColor(31, 31, 8) : hudColor(17, 17, 17));
+    if (!stack.count) return;
+    const int entry = entryOf(stack.id);
+    if (entry >= 0) drawEntry(entry, x + 1, y + 1);
+    drawCount(x + 1, y + 1, stack.count);
+}
+
+// Célula da grade sob (x, y), ou -1. A grade 2x2 usa as células 0, 1, 3 e 4.
+int craftCell(int x, int y) {
+    if (s_survival->station == STATION_FURNACE) {        // entrada em cima, combustível embaixo
+        if (x < CRAFT_X + CELL || x >= CRAFT_X + 2 * CELL) return -1;
+        if (y >= CRAFT_Y && y < CRAFT_Y + CELL) return 0;
+        return y >= CRAFT_Y + 2 * CELL && y < CRAFT_Y + 3 * CELL ? 1 : -1;
+    }
+    const int side = s_survival->station == STATION_TABLE ? 3 : 2;
+    if (x < CRAFT_X || y < CRAFT_Y) return -1;
+    const int col = (x - CRAFT_X) / CELL, row = (y - CRAFT_Y) / CELL;
+    return col < side && row < side ? row * 3 + col : -1;
+}
 
 void drawBag() {
-    fill(0, 24, 256, BAR_Y - 25, hudColor(6, 6, 6));
-    drawText(GRID_X, 32, "Inventory", hudColor(31, 31, 31));
-    panel(GRID_X - 4, BAG_Y - 4, COLS * CELL + 8, 3 * CELL + 8);
-    for (int i = 0; i < 27; i++) {
-        const int x = GRID_X + (i % COLS) * CELL, y = BAG_Y + (i / COLS) * CELL;
-        fill(x + 1, y + 1, 18, 18, s_picked == 9 + i ? hudColor(31, 31, 8) : hudColor(17, 17, 17));
-        const Stack& stack = s_survival->inv[9 + i];
-        if (!stack.count) continue;
-        const int entry = entryOf(stack.id);
-        if (entry >= 0) drawEntry(entry, x + 1, y + 1);
-        drawCount(x + 1, y + 1, stack.count);
+    backdrop(0, 24, 256, BAR_Y - 25);
+    const Station station = s_survival->station;
+    drawText(8, 34, station == STATION_FURNACE ? "Furnace" : "Crafting", hudColor(31, 31, 31));
+
+    if (station == STATION_FURNACE) {
+        drawSlot(CRAFT_X + CELL, CRAFT_Y, s_survival->grid[0], false);
+        drawSlot(CRAFT_X + CELL, CRAFT_Y + 2 * CELL, s_survival->grid[1], false);
+        drawText(CRAFT_X + CELL + 6, CRAFT_Y + CELL + 6, "^", hudColor(31, 20, 4));
+    } else {
+        const int side = station == STATION_TABLE ? 3 : 2;
+        for (int row = 0; row < side; row++)
+            for (int col = 0; col < side; col++)
+                drawSlot(CRAFT_X + col * CELL, CRAFT_Y + row * CELL, s_survival->grid[row * 3 + col], false);
     }
+    drawText(148, OUT_Y + 6, "->", hudColor(31, 31, 31));
+    drawSlot(OUT_X, OUT_Y, craftResult(*s_survival), false);
+    if (station != STATION_INVENTORY) button(206, 49, 44, 20, "Close");
+
+    for (int i = 0; i < 27; i++)
+        drawSlot(GRID_X + (i % COLS) * CELL, BAG_Y + (i / COLS) * CELL, s_survival->inv[9 + i], s_picked == 9 + i);
 }
 
 // Corações e, debaixo d'água, bolhas. Sprites 9x9: vazio, cheio, meio, bolha.
 void drawStatus() {
     const u16* sprites = (const u16*)hearts_bin;
-    fill(0, 150, 256, 11, hudColor(6, 6, 6));
+    backdrop(0, 155, 256, 10);
     for (int i = 0; i < 10; i++) {
         const int x = BAR_X + i * 8;
-        blit(x, 151, sprites, 9, 9);
-        if (s_survival->health >= i * 2 + 2) blit(x, 151, sprites + 81, 9, 9);
-        else if (s_survival->health == i * 2 + 1) blit(x, 151, sprites + 162, 9, 9);
+        blit(x, 155, sprites, 9, 9);
+        if (s_survival->health >= i * 2 + 2) blit(x, 155, sprites + 81, 9, 9);
+        else if (s_survival->health == i * 2 + 1) blit(x, 155, sprites + 162, 9, 9);
     }
     if (s_survival->air < MAX_AIR)
         for (int i = 0; i < (s_survival->air + 29) / 30; i++)
-            blit(BAR_X + 182 - 9 - i * 8, 151, sprites + 243, 9, 9);
+            blit(BAR_X + 182 - 9 - i * 8, 155, sprites + 243, 9, 9);
 }
 
 void drawDeath() {
@@ -189,7 +231,7 @@ void drawDeath() {
 }
 
 void drawName() {
-    fill(0, 0, 140, 24, hudColor(6, 6, 6));
+    backdrop(0, 0, 140, 24);
     const int entry = s_count ? hotbarEntry(s_slot) : -1;
     if (entry >= 0) drawText(8, 8, entryName(entry), hudColor(31, 31, 31));
 }
@@ -202,7 +244,7 @@ void drawGrid() {
         const int index = s_page * PER_PAGE + i;
         if (isEntry(index)) drawEntry(index, x + 1, y + 1);
     }
-    fill(GRID_X, 154, COLS * CELL, 10, hudColor(6, 6, 6));
+    backdrop(GRID_X, 154, COLS * CELL, 10);
     char page[] = "Page 1/1";
     page[5] = (char)('1' + s_page);
     page[7] = (char)('0' + pageCount());
@@ -211,7 +253,7 @@ void drawGrid() {
 
 void drawHotbar() {
     const u16* images = (const u16*)s_hud;
-    fill(0, BAR_Y - 1, 256, 25, hudColor(6, 6, 6));
+    backdrop(0, BAR_Y - 1, 256, 25);
     blit(BAR_X, BAR_Y, images, 182, 22);
     // O seletor vai antes: os ícones ocupam o espaço todo.
     blit(BAR_X - 1 + s_slot * CELL, BAR_Y - 1, images + 182 * 22, 24, 24);
@@ -286,6 +328,10 @@ static void isometricIcon(const uint16_t* atlas, uint8_t block, int height, u16*
 void hudLoadIcons(const uint16_t* atlas, const uint8_t* blocks, const char* const* names, int count) {
     s_blocks = blocks;
     s_names = names;
+    for (int i = 0; i < 16 * 16; i++) {                   // tile (2, 0) = terra
+        const u16 c = atlas[(i / 16) * 256 + 2 * 16 + i % 16];
+        s_dirt[i] = hudColor((c & 31) * 2 / 5, ((c >> 5) & 31) * 2 / 5, ((c >> 10) & 31) * 2 / 5);
+    }
     s_count = count < MAX_ICONS ? count : MAX_ICONS;
     for (int i = 0; i < SLOTS; i++) s_hotbar[i] = i < s_count ? i : 0;
 
@@ -309,7 +355,7 @@ void hudShow() {
     const int bg = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
     s_gfx = (u16*)bgGetGfxPtr(bg);
     if (s_survival && s_survival->health <= 0) { drawDeath(); return; }
-    fill(0, 0, 256, 192, hudColor(6, 6, 6));
+    backdrop(0, 0, 256, 192);
     drawName();
     button(142, 3, 52, 18, "View");
     button(198, 3, 54, 18, "Debug");
@@ -331,22 +377,46 @@ void hudSetSneaking(bool sneaking) { s_sneaking = sneaking; }
 static HudAction touchSurvival(int x, int y) {
     if (s_survival->health <= 0)
         return x >= 48 && x < 208 && y >= 100 && y < 132 ? HUD_RESPAWN : HUD_NONE;
+    // Grade, resultado e botão de fechar.
+    const int cell = craftCell(x, y);
+    const bool output = x >= OUT_X && x < OUT_X + CELL && y >= OUT_Y && y < OUT_Y + CELL;
+    const bool close = s_survival->station != STATION_INVENTORY && x >= 206 && x < 250 && y >= 49 && y < 69;
+    if (cell >= 0 || output || close) {
+        if (close) {
+            craftClose(*s_survival);
+            s_picked = -1;
+        } else if (output) {
+            craftTakeResult(*s_survival);
+        } else if (s_picked >= 0 && s_survival->inv[s_picked].count) {
+            craftPut(*s_survival, cell, s_picked);      // um por toque
+            if (!s_survival->inv[s_picked].count) s_picked = -1;
+        } else {
+            craftTake(*s_survival, cell);
+        }
+        drawName();
+        drawBag();
+        drawHotbar();
+        return HUD_NONE;
+    }
+
     // Toque na hotbar escolhe o espaço; na mochila marca, e o segundo toque troca.
     int slot = -1;
     const int col = (x - GRID_X) / CELL;
-    if (y >= BAR_Y - 2 && x >= BAR_X + 1 && (x - BAR_X - 1) / CELL < SLOTS) slot = (x - BAR_X - 1) / CELL;
+    if (y >= BAR_Y - 1 && x >= BAR_X + 1 && (x - BAR_X - 1) / CELL < SLOTS) slot = (x - BAR_X - 1) / CELL;
     else if (x >= GRID_X && col < COLS && y >= BAG_Y && y < BAG_Y + 3 * CELL)
         slot = 9 + ((y - BAG_Y) / CELL) * COLS + col;
     if (slot < 0) return HUD_NONE;
 
-    if (s_picked >= 0) {
+    if (s_picked == slot) {
+        s_picked = -1;
+    } else if (s_picked >= 0) {
         survivalSwap(*s_survival, s_picked, slot);
         if (slot < SLOTS) s_slot = slot;
         s_picked = -1;
     } else if (slot >= SLOTS) {
         if (s_survival->inv[slot].count) s_picked = slot;
     } else if (slot == s_slot && s_survival->inv[slot].count) {
-        s_picked = slot;                 // tocar de novo no selecionado: mover para a mochila
+        s_picked = slot;                 // tocar de novo no selecionado: marcar
     } else {
         s_slot = slot;
     }
@@ -400,7 +470,18 @@ void hudReplaceItem(int item) {
     else s_hotbar[s_slot] = itemStart() + item;
 }
 
+const uint16_t* hudItemIcon(int item) { return s_itemIcons[item]; }
+
 int hudSlot() { return s_slot; }
+
+void hudOpenStation(int station) {
+    if (!s_survival) return;
+    craftClose(*s_survival);
+    s_survival->station = (Station)station;
+    s_picked = -1;
+}
+
+bool hudIsSurvival() { return s_survival != nullptr; }
 
 void hudSetSurvival(Survival* state) {
     s_survival = state;

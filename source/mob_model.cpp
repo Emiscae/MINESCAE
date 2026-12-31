@@ -18,7 +18,7 @@ struct Box {
     int8_t w, h, d;
     int8_t px, py, pz;           // eixo de giro
     Anim anim;
-    float grow;                  // folga em pixels
+    int16_t grow;                // folga em v16 (256 = 1 pixel)
     bool mirror;                 // textura espelhada (lado esquerdo do bípede)
 };
 
@@ -47,12 +47,12 @@ const Box SHEEP[] = {
     QUAD_LEGS(3, 12, 7, -5, 0),
 };
 const Box WOOL[] = {
-    {0, 0, -3, -4, -4, 6, 6, 6, 0, 6, -8, HEAD, 0.6f},
-    {28, 8, -4, -10, -7, 8, 16, 6, 0, 5, 2, BODY, 1.75f},
-    {0, 16, -2, 0, -2, 4, 6, 4, -3, 12, 7, LEG_A, 0.5f},
-    {0, 16, -2, 0, -2, 4, 6, 4, 3, 12, 7, LEG_B, 0.5f},
-    {0, 16, -2, 0, -2, 4, 6, 4, -3, 12, -5, LEG_B, 0.5f},
-    {0, 16, -2, 0, -2, 4, 6, 4, 3, 12, -5, LEG_A, 0.5f},
+    {0, 0, -3, -4, -4, 6, 6, 6, 0, 6, -8, HEAD, 154},
+    {28, 8, -4, -10, -7, 8, 16, 6, 0, 5, 2, BODY, 448},
+    {0, 16, -2, 0, -2, 4, 6, 4, -3, 12, 7, LEG_A, 128},
+    {0, 16, -2, 0, -2, 4, 6, 4, 3, 12, 7, LEG_B, 128},
+    {0, 16, -2, 0, -2, 4, 6, 4, -3, 12, -5, LEG_B, 128},
+    {0, 16, -2, 0, -2, 4, 6, 4, 3, 12, -5, LEG_A, 128},
 };
 const Box CHICKEN[] = {
     {0, 0, -2, -6, -2, 4, 6, 3, 0, 15, -4, HEAD, 0},
@@ -67,7 +67,7 @@ const Box CHICKEN[] = {
 
 const Box ZOMBIE[] = {
     {0, 0, -4, -8, -4, 8, 8, 8, 0, 0, 0, HEAD, 0},
-    {32, 0, -4, -8, -4, 8, 8, 8, 0, 0, 0, HEAD, 0.5f},                 // chapéu
+    {32, 0, -4, -8, -4, 8, 8, 8, 0, 0, 0, HEAD, 128},                 // chapéu
     {16, 16, -4, 0, -2, 8, 12, 4, 0, 0, 0, STILL, 0},
     {40, 16, -3, -2, -2, 4, 12, 4, -5, 2, 0, ARM_A, 0},
     {40, 16, -1, -2, -2, 4, 12, 4, 5, 2, 0, ARM_B, 0, true},
@@ -75,7 +75,7 @@ const Box ZOMBIE[] = {
     {0, 16, -2, 0, -2, 4, 12, 4, 2, 12, 0, LEG_B, 0, true},
 };
 
-inline v16 px(float pixels) { return (v16)(pixels * 256); }       // 16 pixels = 1 bloco
+inline v16 px(int pixels) { return (v16)(pixels * 256); }       // 16 pixels = 1 bloco
 
 void face(const v16 p[8], int a, int b, int c, int d, int u, int v, int w, int h, bool mirror) {
     const int corner[4] = {a, b, c, d};
@@ -90,10 +90,10 @@ void face(const v16 p[8], int a, int b, int c, int d, int u, int v, int w, int h
 
 // Caixa com o desdobramento de textura da Beta; já convertida para y para cima e frente +z.
 void drawBox(const Box& b) {
-    const float g = b.grow;
-    const v16 x0 = px(b.x - g), x1 = px(b.x + b.w + g);
-    const v16 y0 = px(-(b.y + b.h) - g), y1 = px(-b.y + g);
-    const v16 z0 = px(-(b.z + b.d) - g), z1 = px(-b.z + g);
+    const int g = b.grow;
+    const v16 x0 = (v16)(px(b.x) - g), x1 = (v16)(px(b.x + b.w) + g);
+    const v16 y0 = (v16)(px(-(b.y + b.h)) - g), y1 = (v16)(px(-b.y) + g);
+    const v16 z0 = (v16)(px(-(b.z + b.d)) - g), z1 = (v16)(px(-b.z) + g);
     // bit 0 = x1, bit 1 = y1, bit 2 = z1
     v16 p[24];
     for (int i = 0; i < 8; i++) {

@@ -14,5 +14,3 @@ inline bool isNight() { return dayFactor() < 0.2f; }
 // Quanto a hora tira da luz do céu (0..11), em poucos degraus para remontar pouco.
 int daytimeSkyDarkness();
 void daytimeSkyColor(int* r, int* g, int* b);    // céu e neblina, 0..31
-// Sol e lua em volta do ponto de onde se olha.
-void daytimeDrawSky(float x, float eyeY, float z);

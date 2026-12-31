@@ -87,11 +87,11 @@ bool entityMove(Entity& e) {
 }
 
 bool entitiesAttack(float ox, float oy, float oz, float dx, float dy, float dz, float maxDistance,
-                    int damage, int* killed) {
+                    int damage, const Entity** killed) {
     Entity* target = nullptr;
     float best = maxDistance;
     for (Entity& e : s_entities) {
-        if (!e.active || e.health <= 0) continue;
+        if (!e.active || e.health <= 0 || e.type == ENTITY_ITEM) continue;
         const Aabb b = entityBox(e);
         const float o[3] = {ox, oy, oz}, d[3] = {dx, dy, dz};
         const float lo[3] = {b.x0, b.y0, b.z0}, hi[3] = {b.x1, b.y1, b.z1};
@@ -111,7 +111,7 @@ bool entitiesAttack(float ox, float oy, float oz, float dx, float dy, float dz, 
     if (target->hurtTime > 0) return true;         // ainda invulnerável
 
     target->health -= damage;
-    if (killed && target->health <= 0) *killed = target->type;
+    if (killed && target->health <= 0) *killed = target;
     target->hurtTime = 10;
     ENTITY_KINDS[target->type].hurt(*target, dx, dz);
     return true;
@@ -119,7 +119,7 @@ bool entitiesAttack(float ox, float oy, float oz, float dx, float dy, float dz, 
 
 bool entitiesIntersect(const Aabb& box) {
     for (const Entity& e : s_entities) {
-        if (!e.active) continue;
+        if (!e.active || e.type == ENTITY_ITEM) continue;
         const Aabb b = entityBox(e);
         if (b.x0 < box.x1 && b.x1 > box.x0 && b.y0 < box.y1 && b.y1 > box.y0 && b.z0 < box.z1 && b.z1 > box.z0)
             return true;

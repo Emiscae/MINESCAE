@@ -1,5 +1,6 @@
 #include <string.h>
 #include "light.h"
+#include "hot.h"
 
 namespace {
 
@@ -136,7 +137,7 @@ void lightBegin(const uint8_t blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE],
     s_stage = DONE;
 }
 
-bool lightStep() {
+IN_ITCM bool lightStep() {
     switch (s_stage) {
     case TOP: {       // bloco mais alto, uma fatia x por passo
         const int xBase = s_index << 11;

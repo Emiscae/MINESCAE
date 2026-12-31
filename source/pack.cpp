@@ -12,6 +12,9 @@
 #include "stb_image.h"
 
 #include "pack.h"
+#include "settings.h"
+
+bool g_fastGraphics = false;
 
 #ifndef PACK_ROOT
 #define PACK_ROOT "/minescae"
@@ -275,6 +278,31 @@ bool storeSkin(const Image& img, uint8_t* out) {
 
 const char* packStatus() { return s_status; }
 
+void packLoadSky(uint8_t* sky) {
+    if (!s_card) return;
+    static const char* const BODIES[2] = {"terrain/sun.png", "terrain/moon.png"};
+    for (int i = 0; i < 2; i++) {
+        Image img;
+        if (!loadImage(BODIES[i], img)) continue;
+        uint16_t* out = (uint16_t*)(sky + i * 32 * 32 * 2);
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) {
+                *out++ = sample(img, x, y, 32, 32);      // o fundo escuro some em sky.cpp
+            }
+    }
+    Image img;
+    if (loadImage("environment/clouds.png", img)) {
+        uint8_t* out = sky + 32 * 32 * 2 * 2;
+        for (int y = 0; y < 128; y++)
+            for (int x = 0; x < 128; x += 8) {
+                int bits = 0;
+                for (int i = 0; i < 8; i++)
+                    if (sample(img, x + i, y, 256, 256) & 0x8000) bits |= 1 << i;
+                *out++ = (uint8_t)bits;
+            }
+    }
+}
+
 void packLoadTerrain(uint16_t* atlas) {
     if (!s_card) return;
     Image img;
@@ -306,6 +334,7 @@ void packScan() {
             line[strcspn(line, "\r\n")] = 0;
             select(*list, line);
         }
+        if (fgets(line, sizeof(line), f)) g_fastGraphics = line[0] == '1';
         fclose(f);
     }
 }
@@ -315,11 +344,14 @@ const char* skinName() { return s_skins.name[s_skins.selected]; }
 void packNext() { s_packs.selected = (s_packs.selected + 1) % s_packs.count; }
 void skinNext() { s_skins.selected = (s_skins.selected + 1) % s_skins.count; }
 
+void graphicsToggle() { g_fastGraphics = !g_fastGraphics; }
+
 void packSave() {
     if (!s_card) return;
     mkdir(PACK_ROOT, 0777);
     if (FILE* f = fopen(PACK_ROOT "/options.txt", "w")) {
-        fprintf(f, "%s\n%s\n", s_packs.path[s_packs.selected], s_skins.path[s_skins.selected]);
+        fprintf(f, "%s\n%s\n%d\n", s_packs.path[s_packs.selected], s_skins.path[s_skins.selected],
+                g_fastGraphics ? 1 : 0);
         fclose(f);
     }
 }

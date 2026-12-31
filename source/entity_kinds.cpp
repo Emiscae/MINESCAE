@@ -3,6 +3,9 @@
 #include "mobs.h"
 #include "mob_model.h"
 #include "zombie.h"
+#include "drops.h"
+
+static void noHurt(Entity&, float, float) {}
 
 // Tamanhos e vida da Beta 1.7.3.
 const EntityKind ENTITY_KINDS[ENTITY_TYPES] = {
@@ -12,4 +15,5 @@ const EntityKind ENTITY_KINDS[ENTITY_TYPES] = {
     {0.45f, 1.3f, 10, animalTick, animalHurt, drawSheep},
     {0.15f, 0.4f, 4, animalTick, animalHurt, drawChicken},
     {0.3f, 1.8f, 20, zombieTick, zombieHurt, drawZombie},
+    {0.125f, 0.25f, 1, dropTick, noHurt, dropDraw},
 };

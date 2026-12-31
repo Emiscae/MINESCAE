@@ -6,9 +6,10 @@
 
 #define BUTTON_X 32
 #define BUTTON_W 192
-#define BUTTON_H 40
+static int BUTTON_H = 40;
 static const int BUTTON_Y2[2] = {56, 112};
 static const int BUTTON_Y3[3] = {40, 88, 136};
+static const int BUTTON_Y4[4] = {32, 70, 108, 146};
 static const int* BUTTON_Y = BUTTON_Y2;
 static int s_buttons = 2;
 
@@ -98,13 +99,18 @@ static int buttonAt(const touchPosition& t) {
 
 int menuChoose(const char* title, const char* first, const char* second,
                const char* third, int selected) {
-    s_buttons = third ? 3 : 2;
-    BUTTON_Y = third ? BUTTON_Y3 : BUTTON_Y2;
+    const char* const labels[3] = {first, second, third};
+    return menuChooseList(title, labels, third ? 3 : 2, selected);
+}
+
+int menuChooseList(const char* title, const char* const* labels, int count, int selected) {
+    s_buttons = count;
+    BUTTON_Y = count == 4 ? BUTTON_Y4 : count == 3 ? BUTTON_Y3 : BUTTON_Y2;
+    BUTTON_H = count == 4 ? 32 : 40;
     u16* gfx;
     const int bg = openScreen(&gfx);
 
     printCentered(3, title);
-    const char* labels[3] = {first, second, third};
     for (int i = 0; i < s_buttons; i++) printCentered((BUTTON_Y[i] + BUTTON_H / 2) / 8, labels[i]);
     printCentered(23, "Touch, or UP/DOWN and A");
 

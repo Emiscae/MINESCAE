@@ -11,6 +11,7 @@
 #include "render.h"
 #include "biome.h"
 #include "multiplayer.h"
+#include "hot.h"
 
 namespace {
 
@@ -679,7 +680,7 @@ void worldUpdate(float playerX, float playerY, float playerZ) {
     profAdd(PROF_GEN, genStart);
 }
 
-uint8_t worldGetBlock(int x, int y, int z) {
+IN_ITCM uint8_t worldGetBlock(int x, int y, int z) {
     if (y < 0 || y >= CHUNK_HEIGHT) return 0;
     Slot* s = findReady(chunkOf(x), chunkOf(z));
     return s ? s->blocks[localOf(x)][y][localOf(z)] : 0;

@@ -22,6 +22,10 @@
 
 // Cria as texturas 16x16 repetíveis usadas pelos quads unidos. atlas = 256x256 na RAM;
 // o atlas tem que ser a textura ativa na chamada (e é deixado ativo no fim).
+// Para quem troca de textura poder voltar ao atlas.
+void renderSetAtlas(int texture);
+void renderBindAtlas();
+
 void renderInitTileTextures(const uint16_t* atlas, int atlasTexture);
 
 typedef uint8_t (*BlockData)[CHUNK_HEIGHT][CHUNK_SIZE];

@@ -2,6 +2,7 @@
 
 #include "mobs.h"
 #include "blocks.h"
+#include "settings.h"
 #include "world.h"
 
 namespace {
@@ -27,7 +28,7 @@ void spawnGroup(float x, float z) {
     const int group = 1 + random(3);
 
     for (int n = 0; n < group; n++) {
-        if (mobsCount() >= MAX_ANIMALS) return;
+        if (mobsCount() >= (g_fastGraphics ? MAX_ANIMALS / 2 : MAX_ANIMALS)) return;
         const int bx = cx + random(5) - 2, bz = cz + random(5) - 2;
         if (!worldIsLoaded(bx, bz)) continue;
         int top = CHUNK_HEIGHT - 3;
@@ -58,7 +59,7 @@ int mobsCount() {
 void mobsSpawn(float x, float z) {
     if (--s_spawnTimer > 0) return;
     s_spawnTimer = 40;
-    if (mobsCount() < MAX_ANIMALS) spawnGroup(x, z);
+    if (mobsCount() < (g_fastGraphics ? MAX_ANIMALS / 2 : MAX_ANIMALS)) spawnGroup(x, z);
 }
 
 void animalTick(Entity& e) {

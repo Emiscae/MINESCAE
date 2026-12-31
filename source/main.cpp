@@ -2,7 +2,13 @@
 #include <string.h>
 #include <time.h>
 #include "menu.h"
+#include "settings.h"
+#include "sky.h"
+#include "sky_bin.h"
+#include "title.h"
 #include "survival.h"
+#include "crafting.h"
+#include "drops.h"
 #include "light.h"
 #include "items.h"
 #include "items_lz_bin.h"
@@ -105,6 +111,7 @@ static void loadMenuBackground() {
     for (int y = 0; y < 16; y++)
         for (int x = 0; x < 16; x++) tile[y * 16 + x] = atlas[y * 256 + 2 * 16 + x];
     menuSetBackground(tile);
+    titleShow(tile);
     free(atlas);
 }
 
@@ -114,9 +121,11 @@ static void chooseLook() {
         char pack[32], skin[32];
         snprintf(pack, sizeof(pack), "Pack: %s", packName());
         snprintf(skin, sizeof(skin), "Skin: %s", skinName());
-        cursor = menuChoose("Textures & Skin", pack, skin, "Done", cursor);
+        const char* const labels[4] = {pack, skin, g_fastGraphics ? "Graphics: Fast" : "Graphics: Fancy", "Done"};
+        cursor = menuChooseList("Options", labels, 4, cursor);
         if (cursor == 0) { packNext(); loadMenuBackground(); }
         else if (cursor == 1) skinNext();
+        else if (cursor == 2) graphicsToggle();
         else break;
     }
     packSave();
@@ -216,11 +225,27 @@ void getLookDirection(float camRotX, float camRotY, float* dirX, float* dirY, fl
     *dirZ = -cosf(radY) * cosf(radX);
 }
 
+static uint32_t s_lookStamp = 0;      // muda quando o mundo pode ter mudado
+
 // Bloco que o jogador está mirando, a partir dos olhos.
 bool lookedAtBlock(float x, float y, float z, float camRotX, float camRotY, BlockHit* hit) {
+    // O mesmo raio é pedido várias vezes por quadro (contorno, rachadura, quebra).
+    static float last[5];
+    static uint32_t lastTime = ~0u;
+    static BlockHit cached;
+    static bool found;
+    if (lastTime == s_lookStamp && last[0] == x && last[1] == y && last[2] == z && last[3] == camRotX &&
+        last[4] == camRotY) {
+        *hit = cached;
+        return found;
+    }
     float dirX, dirY, dirZ;
     getLookDirection(camRotX, camRotY, &dirX, &dirY, &dirZ);
-    return raycastBlock(x, y + EYE_HEIGHT, z, dirX, dirY, dirZ, hit);
+    found = raycastBlock(x, y + EYE_HEIGHT, z, dirX, dirY, dirZ, hit);
+    if (found) cached = *hit;
+    lastTime = s_lookStamp;
+    last[0] = x; last[1] = y; last[2] = z; last[3] = camRotX; last[4] = camRotY;
+    return found;
 }
 
 static Survival s_life;
@@ -240,12 +265,12 @@ static bool attackMobLookedAt(float x, float y, float z, float camRotX, float ca
     float dirX, dirY, dirZ;
     getLookDirection(camRotX, camRotY, &dirX, &dirY, &dirZ);
     const int item = hudItem();                    // espadas e ferramentas batem mais
-    int killed = -1;
+    const Entity* killed = nullptr;
     const bool hitMob = entitiesAttack(x, y + EYE_HEIGHT, z, dirX, dirY, dirZ, reach,
                                        item < 0 ? 1 : ITEMS[item].damage, &killed);
-    if (killed >= 0) {
-        const Stack drop = mobDrop(killed, roll());
-        if (drop.count) survivalAdd(s_life, drop.id, drop.count);
+    if (killed && hudIsSurvival()) {
+        const Stack drop = mobDrop(killed->type, roll());
+        if (drop.count) dropSpawn(killed->x, killed->y + 0.5f, killed->z, drop.id, drop.count);
     }
     return hitMob;
 }
@@ -393,8 +418,11 @@ static bool digTick(Digging& d, const BlockHit* hit, bool slow) {
     d.progress = 0;
     d.pause = 5;
     if (!worldSetBlock(d.x, d.y, d.z, AIR)) return false;
-    const Stack drop = blockDrop(hit->block, roll());
-    if (drop.count) survivalAdd(s_life, drop.id, drop.count);
+    s_lookStamp++;
+    const Stack drop = canHarvest(hit->block, hudItem()) ? blockDrop(hit->block, roll()) : Stack{-1, 0};
+    // Cai no chão; sem lugar para a entidade, vai direto para o inventário.
+    if (drop.count && !dropSpawn(d.x + 0.5f, d.y + 0.25f, d.z + 0.5f, drop.id, drop.count))
+        survivalAdd(s_life, drop.id, drop.count);
     return true;
 }
 
@@ -526,6 +554,7 @@ int main()
     glEnable(GL_TEXTURE_2D);
     glViewport(0, 0, 255, 191);
     glEnable(GL_ANTIALIAS);
+    glEnable(GL_BLEND);                 // nuvens translúcidas
 
     initBottomScreen();
     //initGUI();
@@ -563,7 +592,7 @@ int main()
     bool server = false;
     bool survival = false;
     while (true) {
-        const int mode = menuChoose("MINESCAE", "Singleplayer", "Multiplayer", "Textures & Skin");
+        const int mode = menuChoose("MINESCAE", "Singleplayer", "Multiplayer", "Options");
         if (mode == -1) return 0;
         if (mode == -2) continue;
         if (mode == 2) {
@@ -584,6 +613,8 @@ int main()
         if (connected) { seed = SERVER_SEED; server = true; break; }
     }
 
+    titleHide();                         // devolve a VRAM A às texturas
+
     // Só agora, com o pacote escolhido.
     consoleClear();
     iprintf("Loading textures...\n");
@@ -592,6 +623,13 @@ int main()
     playerModelInit(textureID, (const uint8_t*)skins_bin);
     if (server) multiplayerSendSkin(s_skin);
     mobModelInit(s_mobSkins);
+    dropModelInit();
+    static u8 skyData[SKY_BYTES] __attribute__((aligned(4)));
+    memcpy(skyData, sky_bin, sky_bin_size < sizeof(skyData) ? sky_bin_size : sizeof(skyData));
+    packLoadSky(skyData);
+    skyInit(skyData);
+    renderSetAtlas(textureID);
+    glBindTexture(0, textureID);
     glBindTexture(0, textureID);
     entitiesReset();
     mobsReset(seed);
@@ -679,6 +717,7 @@ int main()
                 }
                 if (survival && s_life.health > 0) {
                     lifeTick(mover, previous.y);
+                    dropsCollect(s_life, mover.x, mover.y, mover.z);
                     if ((keys & KEY_R) && digging) {
                         BlockHit hit;
                         const bool aimed = lookedAtBlock(mover.x, mover.y - mover.stepOffset, mover.z,
@@ -708,10 +747,23 @@ int main()
         if (!(keys & KEY_R)) digging = true;
         if (alive && (keysD & KEY_R)) {
             if (attackMobLookedAt(x, y, z, camRotX, camRotY)) digging = false;
-            else if (!survival && breakBlockLookedAt(x, y, z, camRotX, camRotY))
+            else if (!survival && breakBlockLookedAt(x, y, z, camRotX, camRotY)) {
+                s_lookStamp++;
                 multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
+            }
         }
-        if (alive && (keysD & KEY_L) && !(survival && survivalEat(s_life, hudSlot()))) {
+        // L numa mesa de trabalho ou fornalha abre a tela dela (agachado, coloca bloco).
+        bool opened = false;
+        BlockHit station;
+        if (survival && alive && (keysD & KEY_L) && !sneaking &&
+            lookedAtBlock(x, y, z, camRotX, camRotY, &station) &&
+            (station.block == CRAFTING_TABLE || station.block == FURNACE || station.block == FURNACE_LIT)) {
+            hudOpenStation(station.block == CRAFTING_TABLE ? STATION_TABLE : STATION_FURNACE);
+            opened = true;
+            debugScreen = false;
+            hudShow();
+        }
+        if (!opened && alive && (keysD & KEY_L) && !(survival && survivalEat(s_life, hudSlot()))) {
             const int item = hudItem();
             const ItemUse use = item < 0 ? USE_PLACE : ITEMS[item].use;
             bool changed = false, swapped = false;
@@ -728,6 +780,7 @@ int main()
             }
             if (survival && changed && use == USE_PLACE) survivalUse(s_life, hudSlot());
             if (survival && swapped) s_life.changed = true;
+            if (changed) s_lookStamp++;
             if (swapped && !debugScreen) hudRefresh();
             if (changed) {
                 multiplayerSendBlock(changedBlockX, changedBlockY, changedBlockZ, changedBlockType);
@@ -758,6 +811,7 @@ int main()
                     previous = mover;
                     worldPreload((int)floorf(spawnX) >> 4, (int)floorf(spawnZ) >> 4, (int)spawnY);
                     entitiesReset();
+                    craftClose(s_life);
                     s_life.health = MAX_HEALTH;          // o inventário fica
                     s_life.air = MAX_AIR;
                     s_life.fall = 0;
@@ -862,7 +916,7 @@ int main()
             playerModelFinish();
         }
         worldSetSkyDarkness(daytimeSkyDarkness());
-        if (!blockIsLiquid(eyeBlock)) daytimeDrawSky(viewX, viewY + EYE_HEIGHT, viewZ);
+        if (!blockIsLiquid(eyeBlock)) skyDraw(viewX, viewY + EYE_HEIGHT, viewZ, s_vblanks);
         multiplayerRenderPlayers();
         entitiesRender(tickPhase / 3.0f, viewX, viewZ, viewRotY, textureID);
         glPolyFmt(POLY_ALPHA(31) | POLY_CULL_BACK | POLY_FOG);
@@ -881,6 +935,7 @@ int main()
         swiWaitForVBlank();
         animateLiquids(textureID, s_vblanks);      // logo no início do VBlank
         playerModelUpload();
+        s_lookStamp++;
 
         // Debug: escrever no console custa tempo, então só 4 vezes por segundo ou menos.
         if (++frames < 15) continue;

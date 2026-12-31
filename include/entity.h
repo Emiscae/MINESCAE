@@ -4,9 +4,9 @@
 
 // Tudo que se move no mundo sem ser bloco: um conjunto fixo, com a parte comum
 // (vida, física, mira, distância, interpolação) e uma tabela de funções por tipo.
-enum EntityType : uint8_t { ENTITY_PIG, ENTITY_COW, ENTITY_SHEEP, ENTITY_CHICKEN, ENTITY_ZOMBIE, ENTITY_TYPES };
+enum EntityType : uint8_t { ENTITY_PIG, ENTITY_COW, ENTITY_SHEEP, ENTITY_CHICKEN, ENTITY_ZOMBIE, ENTITY_ITEM, ENTITY_TYPES };
 
-#define MAX_ENTITIES 32
+#define MAX_ENTITIES 48
 
 struct Entity {
     bool active;
@@ -24,6 +24,11 @@ struct Entity {
             int think;
             bool walking, jump;      // jump = pular no próximo tick
         } animal;
+        struct {
+            int16_t id;              // como no inventário
+            uint8_t count;
+            uint16_t age;            // ticks no chão
+        } drop;
     };
 };
 
@@ -50,7 +55,7 @@ int entitiesTakeHits(float* dx, float* dz);
 bool entityMove(Entity& e);
 // Golpeia a primeira que o raio atinge antes de maxDistance. true = acertou.
 bool entitiesAttack(float ox, float oy, float oz, float dx, float dy, float dz, float maxDistance,
-                    int damage = 1, int* killed = nullptr);   // killed = tipo, se morreu
+                    int damage = 1, const Entity** killed = nullptr);   // preenchido se morreu
 bool entitiesIntersect(const Aabb& box);
 // Desenha as visíveis, da mais próxima à mais distante (em entity_render.cpp).
 void entitiesRender(float blend, float x, float z, float rotY, int atlasTexture);

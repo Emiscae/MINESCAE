@@ -3,6 +3,7 @@
 #include "zombie.h"
 #include "blocks.h"
 #include "daytime.h"
+#include "settings.h"
 #include "mobs.h"
 #include "world.h"
 
@@ -43,7 +44,7 @@ int zombiesCount() {
 void zombiesSpawn(float x, float y, float z) {
     if (--s_spawnTimer > 0) return;
     s_spawnTimer = 40;
-    if (zombiesCount() >= MAX_ZOMBIES) return;
+    if (zombiesCount() >= (g_fastGraphics ? 2 : MAX_ZOMBIES)) return;
 
     for (int attempt = 0; attempt < 12; attempt++) {
         const float angle = random(628) * 0.01f;

@@ -128,12 +128,13 @@ bool survivalEat(Survival& s, int slot) {
     return false;
 }
 
-int breakTicks(uint8_t block, int item, bool slow) {
-    // Dureza da Beta e a ferramenta certa (P picareta, A machado, S pá, W espada).
+struct Material { float hardness; char tool; };
+
+static Material materialOf(uint8_t block) {
     float hardness = 1.0f;
     char tool = 0;
     switch (block) {
-        case BEDROCK: return -1;
+        case BEDROCK: hardness = -1; break;
         case STONE: hardness = 1.5f; tool = 'P'; break;
         case COBBLESTONE: case MOSSY_COBBLE: case BRICKS: case DOUBLE_SLAB: case STONE_SLAB:
             hardness = 2; tool = 'P'; break;
@@ -160,13 +161,42 @@ int breakTicks(uint8_t block, int item, bool slow) {
         case CACTUS: case LADDER: hardness = 0.4f; break;
         case CAKE: case SPONGE: hardness = 0.5f; break;
         case RAIL: case POWERED_RAIL: case DETECTOR_RAIL: hardness = 0.7f; break;
-        case TNT: case TORCH: case REDSTONE_TORCH: case REDSTONE_WIRE: case REPEATER: return 1;
+        case TNT: case TORCH: case REDSTONE_TORCH: case REDSTONE_WIRE: case REPEATER: hardness = 0; break;
         default:
-            if (blockIsPlant(block)) return 1;
+            if (blockIsPlant(block)) hardness = 0;
             if (block >= 24 && block <= 39) hardness = 0.8f;                 // lã
             if (block == 22 || block == 23) { hardness = 5; tool = 'P'; }    // blocos de ferro e ouro
             break;
     }
+
+    return {hardness, tool};
+}
+
+// 1 madeira/ouro, 2 pedra, 3 ferro, 4 diamante.
+static int tierOf(const char* name) {
+    return strstr(name, "Stone") ? 2 : strstr(name, "Iron") ? 3 : strstr(name, "Diamond") ? 4 : 1;
+}
+
+bool canHarvest(uint8_t block, int item) {
+    const char tool = materialOf(block).tool;
+    if (block == COBWEB) return item >= 0 && strstr(ITEMS[item].name, "Sword");
+    if (block == SNOW || block == SNOW_LAYER) return item >= 0 && strstr(ITEMS[item].name, "Shovel");
+    if (tool != 'P' || block == ICE) return true;
+    if (item < 0 || !strstr(ITEMS[item].name, "Pickaxe")) return false;
+    int need = 1;
+    if (block == IRON_ORE || block == LAPIS_ORE || block == LAPIS_BLOCK || block == 22) need = 2;
+    if (block == GOLD_ORE || block == DIAMOND_ORE || block == REDSTONE_ORE || block == DIAMOND_BLOCK ||
+        block == 23) need = 3;
+    if (block == OBSIDIAN) need = 4;
+    return tierOf(ITEMS[item].name) >= need;
+}
+
+int breakTicks(uint8_t block, int item, bool slow) {
+    const Material material = materialOf(block);
+    const float hardness = material.hardness;
+    const char tool = material.tool;
+    if (hardness < 0) return -1;
+    if (hardness == 0) return 1;
 
     float speed = 1.0f;
     if (item >= 0 && tool) {
@@ -177,8 +207,8 @@ int breakTicks(uint8_t block, int item, bool slow) {
             speed = strstr(name, "Wooden") ? 2 : strstr(name, "Stone") ? 4 : strstr(name, "Iron") ? 6
                     : strstr(name, "Diamond") ? 8 : 12;
     }
-    // Pedra e minérios demoram muito mais sem picareta.
-    const bool harvest = (tool != 'P' && tool != 'W') || speed > 1.0f;
+    // O que não dá para colher demora muito mais.
+    const bool harvest = canHarvest(block, item);
     if (slow) speed /= 5.0f;                               // na água ou no ar
     const int ticks = (int)ceilf(hardness * (harvest ? 30.0f : 100.0f) / speed);
     return ticks < 1 ? 1 : ticks;

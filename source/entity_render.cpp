@@ -4,8 +4,11 @@
 #include "entity.h"
 #include "light.h"
 #include "world.h"
+#include "render.h"
+#include "settings.h"
 
 void entitiesRender(float blend, float x, float z, float rotY, int atlasTexture) {
+    renderSetAtlas(atlasTexture);
     const float ry = rotY * (3.14159265f / 180.0f);
     const float fx = sinf(ry), fz = -cosf(ry);
     const Entity* list = entities();
@@ -18,7 +21,7 @@ void entitiesRender(float blend, float x, float z, float rotY, int atlasTexture)
         const Entity& e = list[i];
         if (!e.active) continue;
         const float dx = e.x - x, dz = e.z - z, distance = dx * dx + dz * dz;
-        if (distance > 24.0f * 24.0f || (distance > 9.0f && dx * fx + dz * fz < 0)) continue;
+        if (distance > (g_fastGraphics ? 16.0f * 16.0f : 24.0f * 24.0f) || (distance > 9.0f && dx * fx + dz * fz < 0)) continue;
         int at = count++;
         for (; at > 0 && distances[at - 1] > distance; at--) {
             order[at] = order[at - 1];

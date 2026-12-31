@@ -7,6 +7,7 @@
 #include "light.h"
 #include "DisplayListBuilder.h"
 #include "biome.h"
+#include "hot.h"
 
 // vértices do cubo
 v16 CubeVectors[] = {
@@ -788,7 +789,19 @@ u32* compileList(Build build) {
         build(write);
         write.finish();
     }
+    // A lista não muda mais: tira do cache uma vez só, em vez de a cada quadro.
+    DC_FlushRange(list, (wordCount + 1) * sizeof(u32));
     return list;
+}
+
+// Como glCallList, sem limpar o cache a cada chamada.
+IN_ITCM void callListFlushed(const u32* list) {
+    const u32 count = *list++;
+    while ((DMA_CR(0) & DMA_BUSY) || (DMA_CR(1) & DMA_BUSY) || (DMA_CR(2) & DMA_BUSY) || (DMA_CR(3) & DMA_BUSY)) {}
+    DMA_SRC(0) = (u32)list;
+    DMA_DEST(0) = 0x4000400;
+    DMA_CR(0) = DMA_FIFO | count;
+    while (DMA_CR(0) & DMA_BUSY) {}
 }
 
 // A esfera em volta do pedaço 8x8x8 toca o campo de visão?
@@ -806,7 +819,7 @@ inline bool pieceVisible(const ViewCone& v, int x, int y, int z) {
     return up <= ((depth * 717) >> 10) + 136;
 }
 
-bool drawLists(u32* const (&lists)[MESH_BAND_COUNT][MESH_QUADRANTS],
+IN_ITCM bool drawLists(u32* const (&lists)[MESH_BAND_COUNT][MESH_QUADRANTS],
                int originX, int originZ, int minBand, int maxBand, const ViewCone& view) {
     for (int band = minBand; band <= maxBand; band++) {
         for (int q = 0; q < MESH_QUADRANTS; q++) {
@@ -822,7 +835,7 @@ bool drawLists(u32* const (&lists)[MESH_BAND_COUNT][MESH_QUADRANTS],
 
             glPushMatrix();
             glTranslatef32(inttof32(x), inttof32(y), inttof32(z));
-            glCallList(list);
+            callListFlushed(list);
             glPopMatrix(1);
         }
     }
@@ -830,6 +843,10 @@ bool drawLists(u32* const (&lists)[MESH_BAND_COUNT][MESH_QUADRANTS],
 }
 
 } // namespace
+
+static int s_atlasName = 0;
+void renderSetAtlas(int texture) { s_atlasName = texture; }
+void renderBindAtlas() { glBindTexture(0, s_atlasName); }
 
 void renderInitTileTextures(const uint16_t* atlas, int atlasTexture) {
 #if GREEDY_MESHING
