@@ -580,6 +580,7 @@ int worldLight(int x, int y, int z) {
 }
 
 bool worldPreload(int cx, int cz, int playerY, void (*progress)(int done, int total)) {
+    if (s_jobActive) abortJob();          // não sobrepõe uma geração em andamento
     int total = 0, done = 0;
     for (int dz = -R; dz <= R; dz++)
         for (int dx = -R; dx <= R; dx++) {

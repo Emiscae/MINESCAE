@@ -12,7 +12,7 @@
 #define MESH_QUADRANTS 4
 
 // Ocultar cavernas: 1 = ligado (menos polígonos), 0 = desligado (desenha todas).
-#define CAVE_CULLING 1
+#define CAVE_CULLING 0
 // Com o ocultamento ligado: quantos blocos caverna adentro, a partir de uma
 // abertura para o céu, ainda são desenhados. Maior = menos agressivo.
 #define CAVE_VISIBLE_DEPTH 8

@@ -488,6 +488,11 @@ void hudSetSurvival(Survival* state) {
     s_picked = -1;
 }
 
+void hudShowRespawning() {
+    fill(0, 0, 256, 192, hudColor(12, 0, 0));
+    drawText(128 - textWidth("Respawning...") / 2, 92, "Respawning...", hudColor(31, 31, 31));
+}
+
 void hudRefresh() {
     if (s_survival && s_survival->health <= 0) { drawDeath(); return; }
     drawName();

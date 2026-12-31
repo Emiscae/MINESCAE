@@ -26,5 +26,6 @@ const uint16_t* hudItemIcon(int item);   // 16x16, para o item no chão
 int hudSlot();                     // espaço selecionado (0..8)
 int hudItem();                     // item selecionado, ou -1 se for um bloco
 void hudReplaceItem(int item);     // troca o item do espaço selecionado
+void hudShowRespawning();          // troca o botão da tela de morte por um aviso
 void hudRefresh();                 // redesenha nome e hotbar
 uint8_t hudBlock();                // bloco do espaço selecionado

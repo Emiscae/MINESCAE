@@ -797,6 +797,18 @@ int main()
             //if (!debugScreen) hudShow();
         }
 
+        // Morto: START, ou a caneta no botão (vale enquanto encostada, não só no
+        // primeiro quadro, quando a posição ainda pode não ter sido lida).
+        bool respawn = false;
+        if (survival && s_life.health <= 0) {
+            if (keysD & KEY_START) respawn = true;
+            if (!debugScreen && (keys & KEY_TOUCH)) {
+                touchPosition touch;
+                touchRead(&touch);
+                if (hudTouch(touch.px, touch.py) == HUD_RESPAWN) respawn = true;
+            }
+        }
+
         // Tela de baixo: caneta na hotbar/inventário; no debug, um toque volta.
         if (keysD & KEY_TOUCH) {
             if (debugScreen) {
@@ -806,18 +818,7 @@ int main()
                 touchPosition touch;
                 touchRead(&touch);
                 const HudAction action = hudTouch(touch.px, touch.py);
-                if (action == HUD_RESPAWN) {
-                    mover = {spawnX, spawnY, spawnZ, 0, 0, 0, 0, false};
-                    previous = mover;
-                    worldPreload((int)floorf(spawnX) >> 4, (int)floorf(spawnZ) >> 4, (int)spawnY);
-                    entitiesReset();
-                    craftClose(s_life);
-                    s_life.health = MAX_HEALTH;          // o inventário fica
-                    s_life.air = MAX_AIR;
-                    s_life.fall = 0;
-                    hudShow();
-                    lastStep = s_vblanks;
-                }
+                if (action == HUD_RESPAWN) respawn = true;
                 if (action == HUD_VIEW) {
                     viewMode = (viewMode + 1) % 3;
                     playerModelReset(0);
@@ -833,6 +834,23 @@ int main()
                     profResetPeaks();
                 }
             }
+        }
+
+        if (respawn) {
+            hudShowRespawning();                 // aviso: recarregar pode demorar
+            mover = {spawnX, spawnY, spawnZ, 0, 0, 0, 0, false};
+            previous = mover;
+            // Só recarrega se o ponto de nascimento saiu do mundo carregado.
+            if (!worldIsLoaded((int)floorf(spawnX), (int)floorf(spawnZ)))
+                worldPreload((int)floorf(spawnX) >> 4, (int)floorf(spawnZ) >> 4, (int)spawnY);
+            entitiesReset();
+            craftClose(s_life);
+            s_life.health = MAX_HEALTH;          // o inventário fica
+            s_life.air = MAX_AIR;
+            s_life.fall = 0;
+            debugScreen = false;
+            hudShow();
+            lastStep = s_vblanks;
         }
 
         // A tela de baixo acompanha vida e inventário.
