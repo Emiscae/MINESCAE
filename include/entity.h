@@ -6,7 +6,7 @@
 // (vida, física, mira, distância, interpolação) e uma tabela de funções por tipo.
 enum EntityType : uint8_t { ENTITY_PIG, ENTITY_COW, ENTITY_SHEEP, ENTITY_CHICKEN, ENTITY_ZOMBIE, ENTITY_ITEM, ENTITY_TYPES };
 
-#define MAX_ENTITIES 48
+#define MAX_ENTITIES 64
 
 struct Entity {
     bool active;
@@ -43,6 +43,7 @@ extern const EntityKind ENTITY_KINDS[ENTITY_TYPES];
 
 Entity* entities();                  // MAX_ENTITIES posições
 void entitiesReset();
+void entitiesRemoveMobs();           // os itens no chão ficam
 Entity* entitySpawn(EntityType type, float x, float y, float z);    // nullptr se lotado
 // Move todas em volta do jogador em (x, y, z); some quem passar de 32 blocos
 // ou sair do mundo carregado.

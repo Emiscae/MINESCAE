@@ -12,6 +12,6 @@ void playerModelUpload();                 // chamar no VBlank
 // yaw (radianos) e pitch (graus) são para onde o jogador olha.
 // id 0 = o próprio jogador; local = sem suavização (a posição já é a exata).
 void playerModelDraw(int id, float x, float y, float z, float yaw, float pitch, bool local = false,
-                     bool sneaking = false);
+                     bool sneaking = false, int deathTime = 0);   // > 0 = tombando
 void playerModelReset(int id);            // jogador saiu
 void playerModelFinish();                 // volta a textura do mundo

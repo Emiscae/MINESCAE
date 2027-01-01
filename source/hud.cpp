@@ -224,10 +224,9 @@ void drawStatus() {
             blit(BAR_X + 182 - 9 - i * 8, 155, sprites + 243, 9, 9);
 }
 
-void drawDeath() {
+void drawDeath() {                       // a mensagem fica na tela de cima
     fill(0, 0, 256, 192, hudColor(12, 0, 0));
-    drawText(128 - textWidth("You died!") / 2, 60, "You died!", hudColor(31, 31, 31));
-    button(48, 100, 160, 32, "Respawn");
+    button(48, 80, 160, 32, "Respawn");
 }
 
 void drawName() {
@@ -376,7 +375,7 @@ void hudSetSneaking(bool sneaking) { s_sneaking = sneaking; }
 
 static HudAction touchSurvival(int x, int y) {
     if (s_survival->health <= 0)
-        return x >= 48 && x < 208 && y >= 100 && y < 132 ? HUD_RESPAWN : HUD_NONE;
+        return x >= 48 && x < 208 && y >= 80 && y < 112 ? HUD_RESPAWN : HUD_NONE;
     // Grade, resultado e botão de fechar.
     const int cell = craftCell(x, y);
     const bool output = x >= OUT_X && x < OUT_X + CELL && y >= OUT_Y && y < OUT_Y + CELL;
@@ -487,6 +486,8 @@ void hudSetSurvival(Survival* state) {
     s_survival = state;
     s_picked = -1;
 }
+
+const uint8_t* hudFont() { return fontData(); }
 
 void hudShowRespawning() {
     fill(0, 0, 256, 192, hudColor(12, 0, 0));

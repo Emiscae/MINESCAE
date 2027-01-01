@@ -26,6 +26,11 @@ void entitiesReset() {
     s_nextId = 1;
 }
 
+void entitiesRemoveMobs() {
+    for (Entity& e : s_entities)
+        if (e.type != ENTITY_ITEM) e.active = false;
+}
+
 Entity* entitySpawn(EntityType type, float x, float y, float z) {
     for (Entity& e : s_entities) {
         if (e.active) continue;
@@ -65,8 +70,10 @@ void entitiesTick(float x, float y, float z) {
     for (Entity& e : s_entities) {
         if (!e.active) continue;
         const float dx = e.x - x, dz = e.z - z;
-        if (dx * dx + dz * dz > 32.0f * 32.0f || !worldIsLoaded((int)floorf(e.x), (int)floorf(e.z)) ||
-            e.y < -10) {
+        // Itens não somem por distância: esperam parados até o lugar voltar a carregar.
+        const bool loaded = worldIsLoaded((int)floorf(e.x), (int)floorf(e.z));
+        if (e.type == ENTITY_ITEM && !loaded) continue;
+        if ((e.type != ENTITY_ITEM && (dx * dx + dz * dz > 32.0f * 32.0f || !loaded)) || e.y < -10) {
             e.active = false;
             continue;
         }

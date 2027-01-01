@@ -150,7 +150,7 @@ void playerModelUpload() {
 void playerModelReset(int id) { s_state[id].ready = false; }
 
 void playerModelDraw(int id, float x, float y, float z, float yaw, float pitch, bool local,
-                     bool sneaking) {
+                     bool sneaking, int deathTime) {
     if (!s_default) return;
     State& s = s_state[id];
     animate(s, x, y, z, yaw, pitch, local);
@@ -164,6 +164,11 @@ void playerModelDraw(int id, float x, float y, float z, float yaw, float pitch, 
     glPushMatrix();
     glTranslatef32(floattof32(s.x), floattof32(s.y), floattof32(s.z));
     glRotatef32i(angle(s.body), 0, inttof32(1), 0);
+    if (deathTime) {                                   // tomba de lado, como os mobs
+        const float fall = deathTime >= 12 ? 1.0f : deathTime / 12.0f;
+        glRotatef32i((int)(fall * 8192.0f), 0, 0, inttof32(1));
+        glColor(RGB15(v, v * 2 / 5, v * 2 / 5));
+    }
     const float swing = sinf(s.phase) * s.amount * 0.7f;
     if (sneaking) glTranslatef32(0, -unit(4), 0);          // pose da Beta: tudo 2 px abaixo
     for (const Part& part : PARTS) {

@@ -2,6 +2,7 @@
 #include <string.h>
 #include <time.h>
 #include "menu.h"
+#include "death.h"
 #include "settings.h"
 #include "sky.h"
 #include "sky_bin.h"
@@ -669,6 +670,7 @@ int main()
     hudSetSurvival(survival ? &s_life : nullptr);
     const float spawnX = x, spawnY = y, spawnZ = z;
     Digging dig = {0, 0, 0, 0, 0, 0};
+    int deathTicks = 0;              // 0 = vivo
     bool digging = true;             // false enquanto o R acertou um mob
     hudShow();
     uint32_t lastStep = s_vblanks;
@@ -709,6 +711,10 @@ int main()
                                  ((keys & KEY_UP) ? 1 : 0) - ((keys & KEY_DOWN) ? 1 : 0),
                                  ((keys & KEY_RIGHT) ? 1 : 0) - ((keys & KEY_LEFT) ? 1 : 0),
                                  (keys & KEY_START) || jumpPressed, camRotY * (M_PI / 180.0f), sneaking);
+                else {
+                    movementTick(mover, 0, 0, false, 0.0f);
+                    deathTicks++;
+                }
                 if (!server) {
                     daytimeTick();
                     mobsSpawn(mover.x, mover.z);
@@ -717,6 +723,13 @@ int main()
                 }
                 if (survival && s_life.health > 0) {
                     lifeTick(mover, previous.y);
+                    if (s_life.health <= 0) {          // acabou de morrer
+                        deathTicks = 1;
+                        sneaking = false;
+                        hudSetSneaking(false);
+                        dig.progress = 0;
+                        dropsScatter(s_life, mover.x, mover.y, mover.z);
+                    }
                     dropsCollect(s_life, mover.x, mover.y, mover.z);
                     if ((keys & KEY_R) && digging) {
                         BlockHit hit;
@@ -843,8 +856,10 @@ int main()
             // Só recarrega se o ponto de nascimento saiu do mundo carregado.
             if (!worldIsLoaded((int)floorf(spawnX), (int)floorf(spawnZ)))
                 worldPreload((int)floorf(spawnX) >> 4, (int)floorf(spawnZ) >> 4, (int)spawnY);
-            entitiesReset();
+            entitiesRemoveMobs();
             craftClose(s_life);
+            deathTicks = 0;
+            playerModelReset(0);
             s_life.health = MAX_HEALTH;          // o inventário fica
             s_life.air = MAX_AIR;
             s_life.fall = 0;
@@ -900,7 +915,11 @@ int main()
 
         // Aplica transformações da câmera
         float viewX = x, viewY = y, viewZ = z, viewRotX = camRotX, viewRotY = camRotY;
-        cameraView(viewMode, &viewX, &viewY, &viewZ, &viewRotX, &viewRotY);
+        // Morto, a câmera vai para trás e olha um pouco de cima.
+        const bool dead = survival && s_life.health <= 0;
+        const int shownView = dead ? 1 : viewMode;
+        if (dead) viewRotX = 30.0f;
+        cameraView(shownView, &viewX, &viewY, &viewZ, &viewRotX, &viewRotY);
         glRotatef32i(degreesToAngle(viewRotX), inttof32(1), 0, 0);
         glRotatef32i(degreesToAngle(viewRotY), 0, inttof32(1), 0);
         glTranslatef32(floattof32(-viewX), floattof32(-(viewY + EYE_HEIGHT)), floattof32(-viewZ));
@@ -923,14 +942,16 @@ int main()
         glBindTexture(0, textureID);
         const uint32_t drawStart = profNow();
         BlockHit looked;                 // antes do mundo: não some se faltar polígono
-        if (lookedAtBlock(x, y, z, camRotX, camRotY, &looked)) {
+        if (!dead && lookedAtBlock(x, y, z, camRotX, camRotY, &looked)) {
             drawBlockOutline(looked);
             if (survival && dig.progress > 0 && dig.total > 0 && looked.x == dig.x && looked.y == dig.y &&
                 looked.z == dig.z)
                 drawBlockCrack(looked, dig.progress * 10 / dig.total);
         }
-        if (viewMode) {                  // o próprio boneco
-            playerModelDraw(0, x, feetY, z, (180.0f - camRotY) * (M_PI / 180.0f), camRotX, true, sneaking);
+        if (dead) deathOverlayDraw();
+        // Morto, o corpo tomba (0,6 s), fica um instante no chão e some, como os mobs.
+        if (shownView && !(dead && deathTicks >= 20)) {     // o próprio boneco
+            playerModelDraw(0, x, feetY, z, (180.0f - camRotY) * (M_PI / 180.0f), camRotX, true, sneaking, dead ? deathTicks : 0);
             playerModelFinish();
         }
         worldSetSkyDarkness(daytimeSkyDarkness());
@@ -941,7 +962,7 @@ int main()
         worldRender(viewX, viewY, viewZ, viewRotX, viewRotY);
         profAdd(PROF_DRAW, drawStart);
 
-        if (!viewMode) drawCrosshair();
+        if (!shownView) drawCrosshair();
         //drawGUI();
 
         profFrame();

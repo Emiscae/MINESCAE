@@ -37,6 +37,26 @@ bool dropSpawn(float x, float y, float z, int id, int count) {
     return true;
 }
 
+void dropsScatter(Survival& s, float x, float y, float z) {
+    Stack* const groups[2] = {s.inv, s.grid};
+    const int sizes[2] = {INV_SLOTS, 9};
+    for (int g = 0; g < 2; g++)
+        for (int i = 0; i < sizes[g]; i++) {
+            Stack& stack = groups[g][i];
+            if (!stack.count) continue;
+            Entity* e = entitySpawn(ENTITY_ITEM, x, y + 1.0f, z);
+            if (!e) return;
+            e->drop.id = stack.id;
+            e->drop.count = stack.count;
+            e->drop.age = 0;
+            e->vx = spread() * 3.0f;
+            e->vz = spread() * 3.0f;
+            e->vy = 0.25f + spread();
+            stack.count = 0;
+        }
+    s.changed = true;
+}
+
 void dropTick(Entity& e) {
     if (++e.drop.age >= 6000) { e.active = false; return; }      // some em 5 minutos
     e.yaw = e.drop.age * 0.1f;

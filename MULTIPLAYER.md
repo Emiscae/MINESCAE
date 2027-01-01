@@ -1,4 +1,4 @@
-# MINESCAE Multiplayer
+# MineDS Multiplayer
 
 The DS client connects over TCP to a server on Linux. In multiplayer, the server generates chunks on demand with the same C++ terrain generator used by the game and sends them to clients; clients only generate terrain locally in offline mode. If the connection drops during a multiplayer game, no new chunks are loaded and the bottom screen shows `Network: LOST`; restart the game to reconnect. Players also share positions and block edits. The server supports up to eight connected DS clients and retains block edits for later joiners while it is running.
 
